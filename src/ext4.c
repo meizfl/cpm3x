@@ -238,6 +238,8 @@ static int e_info(void *o, const char *path, cpm_file_info *info) {
         (mode & EXT4_INODE_MODE_TYPE_MASK) == EXT4_INODE_MODE_DIRECTORY
             ? CPM_INFO_DIRECTORY
             : 0;
+    if ((mode & EXT4_INODE_MODE_TYPE_MASK) == EXT4_INODE_MODE_SOFTLINK)
+      info->flags |= CPM_INFO_SYMLINK;
     if (!(mode & 0222))
       info->flags |= CPM_INFO_READONLY;
     info->size = narrow(ext4_inode_get_size(sb, &inode));
@@ -599,6 +601,70 @@ static int e_timestamps(void *o, const char *path, cpm_time times[3], int set) {
   free(p);
   return r;
 }
+static int e_readlink(void *o, const char *path, void *data, size_t *size) {
+  cpm_file_info info = {0};
+  char *p;
+  size_t n;
+  int r = e_info(o, path, &info);
+  if (r)
+    return r;
+  if (!(info.flags & CPM_INFO_SYMLINK) || !size)
+    return CPM_INVALID;
+#if SIZE_MAX < UINT64_MAX
+  if (wide(info.size) > SIZE_MAX)
+    return CPM_RANGE;
+#endif
+  n = (size_t)wide(info.size);
+  if (!data) {
+    *size = n;
+    return CPM_OK;
+  }
+  if (*size < n) {
+    *size = n;
+    return CPM_RANGE;
+  }
+  p = path_for(o, path);
+  if (!p)
+    return CPM_NOMEM;
+  r = status(ext4_readlink(p, data, n, size));
+  free(p);
+  return r;
+}
+static int e_symlink(void *o, const char *target, const char *path) {
+  cpm_ext4 *fs = o;
+  cpm_file_info info;
+  char *p;
+  int r;
+  if (fs->read_only)
+    return CPM_READ_ONLY;
+  r = e_info(o, path, &info);
+  if (!r)
+    return CPM_EXISTS;
+  if (r != CPM_NOT_FOUND)
+    return r;
+  p = path_for(fs, path);
+  if (!p)
+    return CPM_NOMEM;
+  r = status(ext4_fsymlink(target, p));
+  free(p);
+  return r;
+}
+static int e_link(void *o, const char *source, const char *destination) {
+  cpm_ext4 *fs = o;
+  char *a, *b;
+  int r;
+  if (fs->read_only)
+    return CPM_READ_ONLY;
+  a = path_for(fs, source);
+  b = path_for(fs, destination);
+  if (!a || !b)
+    r = CPM_NOMEM;
+  else
+    r = status(ext4_flink(a, b));
+  free(a);
+  free(b);
+  return r;
+}
 int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
                    int read_only, cpm_ext4 **out) {
   cpm_ext4 *fs;
@@ -681,6 +747,10 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->remove = e_remove;
   p->rename = e_rename;
   p->info = e_info;
+  p->link_info = e_info;
+  p->readlink = e_readlink;
+  p->symlink = e_symlink;
+  p->link = e_link;
   p->make_directory = e_mkdir;
   p->directory_open = e_dir_open;
   p->directory_next = e_dir_next;

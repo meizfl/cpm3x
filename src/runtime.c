@@ -3,6 +3,7 @@
 #include "session.h"
 #include "cpm3x_rsx.h"
 #include "cpm3x_namespace.h"
+#include "cpm3x_vfs.h"
 int cpm_metadata_move(cpm_context *,const char *,const char *);
 void cpm_metadata_forget(cpm_context *,const char *);
 
@@ -54,6 +55,7 @@ static int ensure_user(cpm_context *c,const char *path)
     const char *suffix;
     char *base=NULL,*user=NULL;
     int s;
+    if(c->vfs) return cpm_vfs_ensure_user(c,path);
     if(!c->user_area) return CPM_OK;
     s=locate(c,path,&p,&suffix); if(s || !p) return s;
     if(!c->platform.make_directory) return CPM_UNSUPPORTED;
@@ -80,7 +82,7 @@ cpm_offset cpm_offset_records(cpm_u32 n)
 int cpm_init(cpm_context *c, const cpm_platform *p)
 {
     if(!c || !p || !p->allocate || !p->resize || !p->release) return CPM_INVALID;
-    c->platform=*p; c->mounts=NULL; c->current_drive=NULL; c->user_area=NULL; c->program_status=0;
+    cpm_vfs_unwrap(p,&c->platform); c->vfs=NULL; c->mounts=NULL; c->current_drive=NULL; c->user_area=NULL; c->program_status=0;
     c->clock_delta.days=0; c->clock_delta.seconds=0; c->bdos_search=NULL; c->session=NULL; c->rsx=NULL;c->rsx_active=0;
     return CPM_OK;
 }
@@ -92,6 +94,7 @@ void cpm_destroy(cpm_context *c)
     cpm_bdos_reset(c);
     cpm_rsx_destroy(c);
     cpm_destroy_session(c);
+    cpm_vfs_destroy(c);
     while(p) {
         next=p->next; cpm_free(c,p->name); cpm_free(c,p->directory); cpm_free(c,p); p=next;
     }
@@ -185,6 +188,7 @@ int cpm_mount(cpm_context *c, const char *drive, const char *directory)
     char *name,*dir;
     size_t i;
     if(!drive || !directory || !*drive || !*directory) return CPM_INVALID;
+    { int check=cpm_vfs_mount_check(c,drive);if(check) return check; }
     for(i=0;drive[i];++i) if(drive[i]==':' || drive[i]=='/' || drive[i]=='\\') return CPM_INVALID;
     dir=duplicate(c,directory); if(!dir) return CPM_NOMEM;
     for(p=c->mounts;p;p=p->next) if(equal(p->name,drive,length(drive))) {
@@ -208,6 +212,7 @@ int cpm_resolve(cpm_context *c,const char *path,char **out)
     char *base=NULL,*user=NULL,*canonical=NULL;
     int s;
     if(!path || !out) return CPM_INVALID;
+    if(c->vfs) return cpm_vfs_path(c,path,out);
     *out=NULL;
     s=locate(c,path,&p,&suffix);if(s) return s;
     if(!p) { *out=duplicate(c,path);return *out?CPM_OK:CPM_NOMEM; }
@@ -237,6 +242,7 @@ int cpm_open(cpm_context *c,const char *name,unsigned mode,void **file)
 int cpm_remove(cpm_context *c,const char *name)
 {
     char *p; int s;
+    if(c->vfs) return cpm_vfs_remove(c,name);
     if(!c->platform.remove) return CPM_UNSUPPORTED;
     s=cpm_check_write(c,name); if(s) return s;
     s=cpm_authorize(c,name,4); if(s) return s;
@@ -249,6 +255,7 @@ int cpm_rename(cpm_context *c,const char *from,const char *to)
 {
     char *a,*b; int s;
     cpm_file_info info;
+    if(c->vfs) return cpm_vfs_rename(c,from,to);
     if(!c->platform.rename) return CPM_UNSUPPORTED;
     s=cpm_check_write(c,from); if(s) return s;
     s=cpm_check_write(c,to); if(s) return s;
@@ -317,6 +324,9 @@ const char *cpm_error_string(int s)
     case CPM_EXISTS:return "destination already exists";
     case CPM_READ_ONLY:return "read-only file or filesystem";
     case CPM_ACCESS:return "access denied"; case CPM_BUSY:return "resource busy";
+    case CPM_LOOP:return "symbolic link or mount loop";
+    case CPM_CROSS_DEVICE:return "cross-volume operation";
+    case CPM_NOT_DIRECTORY:return "not a directory";
     case CPM_DEADLOCK:return "deadlock detected";
     case CPM_OWNER_DEAD:return "mutex owner died";
     case CPM_CORRUPT:return "invalid or corrupt data"; default:return "unknown error";

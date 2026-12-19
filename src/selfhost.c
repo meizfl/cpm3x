@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_selfhost.h"
+#include "cpm3x_vfs.h"
 int cpm_selfhost_run(const cpm_platform *board,
                      const cpm_block_device *storage) {
   cpm_platform platform;
@@ -19,12 +20,14 @@ int cpm_selfhost_run(const cpm_platform *board,
     initialized = 1;
     s = cpm_mount(&c, "A", "/");
   }
+  if (!s)
+    s = cpm_vfs_enable(&c);
   if (!s) {
     s = cpm_open(&c, "PROFILE.SUB", CPM_READ, &profile);
     if (s == CPM_NOT_FOUND)
       s = CPM_OK;
     else if (!s) {
-      s = platform.close(cpm_filesystem(&platform), profile);
+      s = c.platform.close(cpm_filesystem(&c.platform), profile);
       if (!s) {
         const char *args[] = {"SUBMIT", "PROFILE.SUB"};
         s = cpm_command(&c, 2, args);

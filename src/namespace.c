@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_namespace.h"
+#include "cpm3x_vfs.h"
 #include "text.h"
 typedef struct cpm_cwd {
   struct cpm_cwd *next;
@@ -72,6 +73,7 @@ int cpm_native_path(cpm_context *c, const char *path, char **out) {
   int r;
   if (!path || !out)
     return CPM_INVALID;
+  if(c->vfs) return cpm_vfs_lookup(c,path,CPM_VFS_MISSING,out);
   *out = NULL;
   if (!s)
     return CPM_NOMEM;
@@ -227,7 +229,10 @@ int cpm_rmdir(cpm_context *c, const char *path) {
   r = cpm_resolve(c, path, &full);
   if (r)
     return r;
-  r = c->platform.info(cpm_filesystem(&c->platform), full, &info);
+  if (c->vfs && c->platform.link_info)
+    r = c->platform.link_info(cpm_filesystem(&c->platform), full, &info);
+  else
+    r = c->platform.info(cpm_filesystem(&c->platform), full, &info);
   cpm_free(c, full);
   if (!r && !(info.flags & CPM_INFO_DIRECTORY))
     r = CPM_INVALID;

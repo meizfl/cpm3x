@@ -61,6 +61,10 @@ static int h_info(void *,const char *,cpm_file_info *);
 static int host_error(int e)
 {
     switch(e) {
+    case EXDEV:return CPM_CROSS_DEVICE;
+    case ELOOP:return CPM_LOOP;
+    case ENOTDIR:return CPM_NOT_DIRECTORY;
+    case ENOTEMPTY:return CPM_BUSY;
     case ENOENT:return CPM_NOT_FOUND;
     case EEXIST:return CPM_EXISTS;
     case ENOMEM:return CPM_NOMEM;
@@ -577,6 +581,58 @@ static int h_permissions(void *o,const char *path,cpm_u32 *bits,int set)
     *bits=(cpm_u32)(st.st_mode&0777);return CPM_OK;
 #endif
 }
+static int h_link_info(void *o,const char *path,cpm_file_info *info)
+{
+#ifdef _WIN32
+    (void)o;(void)path;(void)info;return CPM_UNSUPPORTED;
+#else
+    struct stat st;(void)o;
+    if(lstat(path,&st)) return host_error(errno);
+    if(st.st_size<0) return CPM_RANGE;
+    info->flags=S_ISDIR(st.st_mode)?CPM_INFO_DIRECTORY:S_ISLNK(st.st_mode)?CPM_INFO_SYMLINK:0;
+    if(!(st.st_mode&0222)) info->flags|=CPM_INFO_READONLY;
+    info->size.hi=(cpm_u32)((uint64_t)st.st_size>>32);info->size.lo=(cpm_u32)st.st_size;
+    return CPM_OK;
+#endif
+}
+static int h_readlink(void *o,const char *path,void *data,size_t *size)
+{
+#ifdef _WIN32
+    (void)o;(void)path;(void)data;(void)size;return CPM_UNSUPPORTED;
+#else
+    size_t cap=128;char *buffer;ssize_t n;int result=CPM_OK;(void)o;
+    if(!size) return CPM_INVALID;
+    for(;;) {
+        if(cap>(size_t)PTRDIFF_MAX) return CPM_RANGE;
+        buffer=malloc(cap);if(!buffer) return CPM_NOMEM;
+        n=readlink(path,buffer,cap);
+        if(n<0) { result=host_error(errno);free(buffer);return result; }
+        if((size_t)n<cap) break;
+        free(buffer);if(cap>SIZE_MAX/2) return CPM_RANGE;cap*=2;
+    }
+    if(data && *size<(size_t)n) result=CPM_RANGE;
+    else if(data) memcpy(data,buffer,(size_t)n);
+    *size=(size_t)n;free(buffer);return result;
+#endif
+}
+static int h_symlink(void *o,const char *target,const char *path)
+{
+    (void)o;
+#ifdef _WIN32
+    (void)target;(void)path;return CPM_UNSUPPORTED;
+#else
+    return symlink(target,path)?host_error(errno):CPM_OK;
+#endif
+}
+static int h_link(void *o,const char *source,const char *destination)
+{
+    (void)o;
+#ifdef _WIN32
+    (void)source;(void)destination;return CPM_UNSUPPORTED;
+#else
+    return link(source,destination)?host_error(errno):CPM_OK;
+#endif
+}
 void cpm_host_platform(cpm_platform *p)
 {
     memset(p,0,sizeof(*p));
@@ -584,7 +640,7 @@ void cpm_host_platform(cpm_platform *p)
     p->console_read=h_input; p->console_write=h_output;
     p->open=h_open; p->read=h_read; p->write=h_write; p->seek=h_seek;
     p->size=h_size; p->close=h_close; p->remove=h_remove; p->rename=h_rename;
-    p->info=h_info;
+    p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;
     p->directory_open=h_dir_open; p->directory_next=h_dir_next; p->directory_close=h_dir_close;
     p->clock_get=h_clock; p->execute=h_execute;

@@ -135,10 +135,20 @@ protection, and session settings through `CPM3X_STATE`. This is a compatibility
 context, not OS-level isolation: applications retain their normal host-process
 permissions, and direct libc calls retain host OS semantics.
 
-CP/M user areas are not authentication or privilege elevation. The full shared
-VFS, component-wise link resolution, process roots, UID/GID enforcement, and
-POSIX namespace mappings from the architecture specification are still under
-development. The current path normalizer is not a security sandbox.
+The shared VFS is enabled in the self-hosted kernel and is available through
+`cpm_vfs_enable()` for embedded callers. It routes native and BDOS filesystem
+operations through logical volumes, component-wise symbolic-link resolution,
+hard links, mount points, and optional process roots. Open handles pin their
+backends; cross-volume rename and hard links are rejected. Hosted compatibility
+keeps its existing path and child-process behavior unless VFS is enabled.
+VFS child execution is currently unsupported because namespace inheritance
+has not yet been implemented for native hosted executables.
+
+CP/M user areas are not authentication or privilege elevation. UID/GID access
+checks, POSIX namespace aliases, and the complete POSIX subsystem remain under
+development. Path-based hosted backends and process roots are not an OS security
+sandbox. After POSIX is complete, BusyBox will be cross-compiled for the CPM3X
+ABI and tested on the native kernel.
 
 ## Time beyond 2038
 

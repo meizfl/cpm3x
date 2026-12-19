@@ -1,3 +1,4 @@
+#include "cpm3x_vfs.h"
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Native PC board adapter. Kernel/BDOS/VFS policy is shared C99. */
 #include "kernel.h"
@@ -470,6 +471,8 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
   }
   if (!r)
     r = cpm_mount(&context, "A", "/");
+  if (!r)
+    r = cpm_vfs_enable(&context);
   if (!r)
     r = task_test(&context);
   if (!r)

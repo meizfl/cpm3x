@@ -2,6 +2,7 @@
 /* Portable process/thread lifecycle, inspired by MP/M ready/delay/event queues.
  * No original 8080 addresses, bank switching or fixed descriptor arrays. */
 #include "cpm3x_namespace.h"
+#include "cpm3x_vfs.h"
 #include "cpm3x_task.h"
 static void clear(void *p, size_t n) {
   unsigned char *b = p;
@@ -124,6 +125,7 @@ int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
     r = cpm_visit_mounts(parent, copy_mount, &clone);
   if (!r && parent->user_area)
     r = cpm_select_user(&p->context, parent->user_area);
+  if(!r) r=cpm_vfs_clone(parent,&p->context);
   if (!r)
     r = cpm_visit_mounts(parent, copy_cwd, &clone);
   p->context.clock_delta = parent->clock_delta;

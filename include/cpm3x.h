@@ -31,9 +31,9 @@ int cpm_time_decode(const cpm_u8 in[8], cpm_time *);
 
 enum { CPM_OK, CPM_END, CPM_INVALID, CPM_NOMEM, CPM_IO, CPM_UNSUPPORTED,
        CPM_RANGE, CPM_NOT_FOUND, CPM_EXISTS, CPM_READ_ONLY, CPM_ACCESS, CPM_BUSY,
-       CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD };
+       CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY };
 enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8 };
-enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8 };
+enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8, CPM_INFO_SYMLINK=16 };
 typedef struct { cpm_offset size; unsigned flags; } cpm_file_info;
 typedef struct { cpm_offset total_bytes, free_bytes; cpm_u32 block_size; } cpm_disk_info;
 typedef struct {
@@ -85,6 +85,12 @@ typedef struct {
     int (*cache_configure)(void *,size_t *blocks,int set);
     int (*allocation_map)(void *,cpm_allocation_request *);
     int (*permissions)(void *,const char *,cpm_u32 *,int set); /* native permission bits */
+    /* link_info must not follow the final symbolic link. readlink returns
+     * allocated-size requirements through size and never adds a terminator. */
+    int (*link_info)(void *,const char *,cpm_file_info *);
+    int (*readlink)(void *,const char *,void *,size_t *size);
+    int (*symlink)(void *,const char *target,const char *path);
+    int (*link)(void *,const char *existing,const char *new_name);
     /* Execute a native binary synchronously. No command shell or ISA VM. */
     int (*execute)(void *, const cpm_context *, const char *, int, const char *const *, int *);
 } cpm_platform;
@@ -101,6 +107,7 @@ struct cpm_context {
     cpm_time clock_delta;
     void *bdos_search;
     void *session;
+    struct cpm_vfs *vfs;
     struct cpm_rsx_link *rsx;
     unsigned rsx_active;
 };

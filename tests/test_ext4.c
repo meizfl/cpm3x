@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_ext4.h"
+#include "cpm3x_vfs.h"
 #include "cpm3x_host.h"
 #include "check.h"
 #include <string.h>
@@ -80,56 +81,70 @@ int main(int argc,char **argv)
     if(s) fprintf(stderr,"mount: %s (%d)\n",cpm_error_string(s),s);
     CHECK(s==CPM_OK); o=cpm_filesystem(&platform);
     CHECK(cpm_init(&c,&platform)==CPM_OK); CHECK(cpm_mount(&c,"A","/")==CPM_OK);
+    CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
     if(!read_only) {
-        CHECK(platform.make_directory(o,"/docs")==CPM_OK);
+        CHECK(c.platform.make_directory(o,"/docs")==CPM_OK);
         s=cpm_open(&c,"docs/message.txt",CPM_READ|CPM_WRITE|CPM_CREATE,&file);
         if(s) fprintf(stderr,"open new message: %d %s\n",s,cpm_error_string(s));
         CHECK(s==CPM_OK);
         CHECK(cpm_ext4_unmount(fs)==CPM_BUSY);
         CHECK(cpm_write_all(&c,file,"ext4 native C\n",14)==CPM_OK);
-        CHECK(platform.close(o,file)==CPM_OK);
+        CHECK(c.platform.close(o,file)==CPM_OK);
         s=cpm_copy(&c,"docs/message.txt","docs/copy.txt");
         if(s) fprintf(stderr,"copy: %d %s\n",s,cpm_error_string(s));
         CHECK(s==CPM_OK);
         CHECK(cpm_copy(&c,"docs/message.txt","docs/copy.txt")==CPM_EXISTS);
+        CHECK(cpm_vfs_symlink(&c,"message.txt","docs/message-link")==CPM_OK);
+        CHECK(cpm_vfs_link(&c,"docs/message.txt","docs/message-hard")==CPM_OK);
+        CHECK(cpm_open(&c,"docs/message-link",CPM_READ,&file)==CPM_OK);
+        CHECK(c.platform.read(o,file,data,sizeof(data),&n)==CPM_OK && n==14);
+        CHECK(!memcmp(data,"ext4 native C\n",14));
+        CHECK(c.platform.close(o,file)==CPM_OK);
+        {
+            char *target=NULL;
+            CHECK(cpm_vfs_readlink(&c,"docs/message-link",&target)==CPM_OK);
+            CHECK(!strcmp(target,"message.txt")); cpm_free(&c,target);
+        }
+        CHECK(cpm_remove(&c,"docs/message-hard")==CPM_OK);
+
         CHECK(cpm_open(&c,"sparse.bin",CPM_READ|CPM_WRITE|CPM_CREATE,&file)==CPM_OK);
-        CHECK(platform.seek(o,file,position)==CPM_OK);
+        CHECK(c.platform.seek(o,file,position)==CPM_OK);
         CHECK(cpm_write_all(&c,file,"Q",1)==CPM_OK);
-        position.lo=120; CHECK(platform.seek(o,file,position)==CPM_OK);
+        position.lo=120; CHECK(c.platform.seek(o,file,position)==CPM_OK);
         memset(data,0xcc,sizeof(data));
-        CHECK(platform.read(o,file,data,4,&n)==CPM_OK && n==4);
+        CHECK(c.platform.read(o,file,data,4,&n)==CPM_OK && n==4);
         CHECK(!data[0] && !data[1] && !data[2] && data[3]=='Q');
         position.hi=0; position.lo=2;
-        CHECK(platform.truncate(o,file,position)==CPM_OK);
-        position.lo=20; CHECK(platform.truncate(o,file,position)==CPM_OK);
-        position.lo=0; CHECK(platform.seek(o,file,position)==CPM_OK);
-        CHECK(platform.read(o,file,data,20,&n)==CPM_OK && n==20);
+        CHECK(c.platform.truncate(o,file,position)==CPM_OK);
+        position.lo=20; CHECK(c.platform.truncate(o,file,position)==CPM_OK);
+        position.lo=0; CHECK(c.platform.seek(o,file,position)==CPM_OK);
+        CHECK(c.platform.read(o,file,data,20,&n)==CPM_OK && n==20);
         for(i=0;i<20;++i) CHECK(data[i]==0);
-        CHECK(platform.close(o,file)==CPM_OK);
+        CHECK(c.platform.close(o,file)==CPM_OK);
         CHECK(!cpm_time_from_date(&date,&times[0])); times[1]=times[2]=times[0];
-        CHECK(platform.timestamps(o,"docs/message.txt",times,1)==CPM_OK);
-        CHECK(platform.timestamps(o,"docs/message.txt",loaded,0)==CPM_OK);
+        CHECK(c.platform.timestamps(o,"docs/message.txt",times,1)==CPM_OK);
+        CHECK(c.platform.timestamps(o,"docs/message.txt",loaded,0)==CPM_OK);
         CHECK(loaded[2].days==times[2].days && loaded[2].seconds==times[2].seconds);
         flags=CPM_INFO_SYSTEM|CPM_INFO_ARCHIVE;
-        CHECK(platform.attributes(o,"docs/message.txt",&flags,1)==CPM_OK);
+        CHECK(c.platform.attributes(o,"docs/message.txt",&flags,1)==CPM_OK);
     } else {
         CHECK(cpm_open(&c,"docs/message.txt",CPM_READ,&file)==CPM_OK);
-        CHECK(platform.read(o,file,data,sizeof(data),&n)==CPM_OK && n==14);
-        CHECK(!memcmp(data,"ext4 native C\n",14)); CHECK(platform.close(o,file)==CPM_OK);
+        CHECK(c.platform.read(o,file,data,sizeof(data),&n)==CPM_OK && n==14);
+        CHECK(!memcmp(data,"ext4 native C\n",14)); CHECK(c.platform.close(o,file)==CPM_OK);
         CHECK(cpm_open(&c,"must-not-exist",CPM_WRITE|CPM_CREATE,&file)==CPM_READ_ONLY);
-        CHECK(platform.timestamps(o,"docs/message.txt",loaded,0)==CPM_OK);
+        CHECK(c.platform.timestamps(o,"docs/message.txt",loaded,0)==CPM_OK);
         CHECK(!cpm_time_from_date(&date,&times[0]));
         CHECK(loaded[2].days==times[0].days && loaded[2].seconds==times[0].seconds);
-        flags=0; CHECK(platform.attributes(o,"docs/message.txt",&flags,0)==CPM_OK);
+        flags=0; CHECK(c.platform.attributes(o,"docs/message.txt",&flags,0)==CPM_OK);
         CHECK(flags==(CPM_INFO_SYSTEM|CPM_INFO_ARCHIVE));
     }
     {
         size_t cache=4;
         cpm_u8 bitmap[16];
         cpm_allocation_request allocation={{0,0},bitmap,sizeof(bitmap),0,0};
-        CHECK(platform.cache_configure(o,&cache,1)==CPM_OK);
-        cache=0;CHECK(platform.cache_configure(o,&cache,0)==CPM_OK && cache==4);
-        CHECK(platform.allocation_map(o,&allocation)==CPM_OK);
+        CHECK(c.platform.cache_configure(o,&cache,1)==CPM_OK);
+        cache=0;CHECK(c.platform.cache_configure(o,&cache,0)==CPM_OK && cache==4);
+        CHECK(c.platform.allocation_map(o,&allocation)==CPM_OK);
         CHECK(allocation.written==sizeof(bitmap) && (bitmap[0]&1));
     }
     if(read_only) {
@@ -145,7 +160,7 @@ int main(int argc,char **argv)
         CHECK(cpm_ext4_unmount(volumes[0])==CPM_OK);
         CHECK(cpm_ext4_unmount(volumes[2])==CPM_OK);
     }
-    CHECK(platform.info(o,"docs/message.txt",&info)==CPM_OK && info.size.lo==14);
+    CHECK(c.platform.info(o,"docs/message.txt",&info)==CPM_OK && info.size.lo==14);
     cpm_destroy(&c); CHECK(cpm_ext4_unmount(fs)==CPM_OK);
     CHECK(image.host.close(NULL,image.file)==CPM_OK);
     return 0;
