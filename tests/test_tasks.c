@@ -4,6 +4,7 @@
 #include "cpm3x_namespace.h"
 #include "check.h"
 #include <stdint.h>
+#include <fenv.h>
 #include <string.h>
 static cpm_scheduler *scheduler;
 static cpm_thread *first,*second,*low_thread;
@@ -57,18 +58,40 @@ static void *joiner(void *unused)
     CHECK(cpm_thread_join(scheduler,first,&result)==CPM_OK && (intptr_t)result==1);
     first=NULL;return NULL;
 }
-int main(void)
+static void *floating_worker(void *arg)
+{
+    int mode=(intptr_t)arg==1?FE_DOWNWARD:FE_UPWARD;
+    CHECK(fegetround()==FE_TONEAREST);
+    CHECK(fesetround(mode)==0);
+    for(int i=0;i<5;++i) {
+        CHECK(cpm_thread_yield(scheduler)==CPM_OK);
+        CHECK(fegetround()==mode);
+    }
+    return NULL;
+}
+int main(int argc,char **argv)
 {
     cpm_context root;cpm_process *a,*b;void *result;cpm_u32 uid,gid;
     CHECK(cpm_host_init(&root,".")==CPM_OK);
-    CHECK(cpm_scheduler_create(&root,cpm_task_arch_x86_64(),&scheduler)==CPM_OK);
+    const cpm_task_arch *arch=cpm_task_arch_hosted();
+#ifdef CPM_HAVE_NATIVE_CONTEXT
+    if(argc>1 && !strcmp(argv[1],"native")) arch=cpm_task_arch_native();
+#else
+    (void)argc;(void)argv;
+#endif
+    CHECK(cpm_scheduler_create(&root,arch,&scheduler)==CPM_OK);
+    CHECK(cpm_drive_protect(&root,"A",1)==CPM_OK);
     CHECK(cpm_process_create(scheduler,&root,1000,100,&a)==CPM_OK);
     CHECK(cpm_process_create(scheduler,&root,1001,101,&b)==CPM_OK);
     cpm_process_credentials(b,&uid,&gid);CHECK(uid==1001 && gid==101);
     CHECK(cpm_process_context(a)!=cpm_process_context(b));
-    CHECK(cpm_select_user(cpm_process_context(a),"separate")==CPM_OK);
-    CHECK(cpm_process_context(b)->user_area==NULL);
-    CHECK(cpm_select_user(cpm_process_context(a),"0")==CPM_OK);
+    CHECK(cpm_drive_writable(cpm_process_context(a),"A:")==CPM_READ_ONLY);
+    CHECK(cpm_drive_writable(cpm_process_context(b),"A:")==CPM_READ_ONLY);
+    CHECK(cpm_drive_protect(cpm_process_context(a),"A",0)==CPM_OK);
+    CHECK(cpm_drive_writable(cpm_process_context(b),"A:")==CPM_READ_ONLY);
+    CHECK(cpm_mount(cpm_process_context(a),"B",".")==CPM_OK);
+    CHECK(cpm_select_drive(cpm_process_context(a),"B")==CPM_OK);
+    CHECK(!strcmp(cpm_process_context(b)->current_drive,"A"));
     CHECK(cpm_thread_create(a,worker,(void *)(intptr_t)1,65536,5,&first)==CPM_OK);
     CHECK(cpm_thread_create(b,worker,(void *)(intptr_t)2,65536,5,&second)==CPM_OK);
     CHECK(cpm_scheduler_destroy(scheduler)==CPM_BUSY);
@@ -104,6 +127,13 @@ int main(void)
     CHECK(cpm_thread_create(a,worker,(void *)(intptr_t)1,65536,5,&first)==CPM_OK);
     CHECK(cpm_thread_create(b,joiner,NULL,65536,5,&second)==CPM_OK);
     CHECK(cpm_scheduler_run(scheduler)==CPM_OK && first==NULL);
+    CHECK(cpm_thread_join(scheduler,second,NULL)==CPM_OK);
+    CHECK(fesetround(FE_TONEAREST)==0);
+    CHECK(cpm_thread_create(a,floating_worker,(void *)1,65536,5,&first)==CPM_OK);
+    CHECK(cpm_thread_create(b,floating_worker,(void *)2,65536,5,&second)==CPM_OK);
+    CHECK(cpm_scheduler_run(scheduler)==CPM_OK);
+    CHECK(fegetround()==FE_TONEAREST);
+    CHECK(cpm_thread_join(scheduler,first,NULL)==CPM_OK);
     CHECK(cpm_thread_join(scheduler,second,NULL)==CPM_OK);
     CHECK(cpm_scheduler_destroy(scheduler)==CPM_OK);cpm_destroy(&root);
     puts("tasks: real stack switches, round robin, processes, join, sleep, semaphore, priority inheritance and owner death passed");

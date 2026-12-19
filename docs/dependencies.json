@@ -1,0 +1,38 @@
+[
+  {
+    "name": "newlib",
+    "version": "4.5.0.20241231",
+    "url": "https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz",
+    "sha256": "33f12605e0054965996c25c1382b3e463b0af91799001f5bb8c0630f2ec8c852"
+  },
+  {
+    "name": "grub",
+    "version": "2.12",
+    "url": "https://ftp.gnu.org/gnu/grub/grub-2.12.tar.xz",
+    "sha256": "f3c97391f7c4eaa677a78e090c7e97e6dc47b16f655f04683ebd37bef7fe0faa"
+  },
+  {
+    "name": "xorriso",
+    "version": "1.5.6",
+    "url": "https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.6.tar.gz",
+    "sha256": "d4b6b66bd04c49c6b358ee66475d806d6f6d7486e801106a47d331df1f2f8feb"
+  },
+  {
+    "name": "mtools",
+    "version": "4.0.47",
+    "url": "https://ftp.gnu.org/gnu/mtools/mtools-4.0.47.tar.bz2",
+    "sha256": "31aa06078cc3f50591b95e71a909c56dd179d87e9cbdc07bf435e595bd7cc7ff"
+  },
+  {
+    "name": "lwext4",
+    "revision": "b2d8fe025940cf4091fc40334aedd64d56034cdc",
+    "url": "https://github.com/gkostka/lwext4",
+    "sha256": "d6b059a647cdaf3b44ff3c02f259969864c0452406dc8f2de55a0041c6cfd52e"
+  },
+  {
+    "name": "console-font",
+    "source": "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "sha256": "b5babc084554ebdd142fe099d8b7c573ff161738bca913723d3e84f5c3df1c78",
+    "license": "vendor/console-font/LICENSE"
+  }
+]

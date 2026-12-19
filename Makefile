@@ -5,7 +5,8 @@ CPPFLAGS = -Iinclude
 CFLAGS = -O2 -std=c99 -Wall -Wextra -Wpedantic
 LDFLAGS =
 HOSTED = 1
-CORE = src/namespace.o src/rsx.o src/runtime.o src/time.o src/clock.o src/bdos.o src/search.o src/commands.o src/session.o src/sha256.o src/fs.o src/console.o src/bdos_ext.o src/text.o src/submit.o src/transaction.o src/pip.o src/editor.o src/redirect.o src/shell.o src/utilities.o src/hex.o
+HEADERS = $(wildcard include/*.h) src/session.h src/text.h
+CORE = kernel/console_fb.o src/namespace.o src/rsx.o src/runtime.o src/time.o src/clock.o src/bdos.o src/search.o src/commands.o src/session.o src/sha256.o src/fs.o src/console.o src/bdos_ext.o src/text.o src/submit.o src/transaction.o src/pip.o src/editor.o src/redirect.o src/shell.o src/utilities.o src/hex.o
 ifeq ($(HOSTED),1)
 all: libcpm3x.a cpm3x HELLO.COM SORTFL.COM KILLDU.COM TOHEX.COM FROMHEX.COM
 else
@@ -27,7 +28,9 @@ FROMHEX.COM: programs/fromhex.o src/host.o src/host_state.o libcpm3x.a
 	$(CC) $(LDFLAGS) -o $@ $^
 programs/%.o: programs/%.c programs/hexio.h include/cpm3x.h include/cpm3x_host.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
-src/%.o: src/%.c include/cpm3x.h src/session.h src/text.h
+kernel/%.o: kernel/%.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+src/%.o: src/%.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 src/main.o src/host.o src/host_state.o: include/cpm3x_host.h
 examples/%.o: examples/%.c include/cpm3x.h include/cpm3x_host.h

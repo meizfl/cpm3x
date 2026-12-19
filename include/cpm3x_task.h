@@ -10,8 +10,11 @@ typedef struct cpm_semaphore cpm_semaphore;
 typedef void *(*cpm_thread_entry)(void *);
 typedef struct {
     size_t minimum_stack;
+    /* NULL stack/entry creates dispatcher state; switch overwrites its save.
+     * release_context may be NULL for state stored directly in task stacks. */
     int (*prepare)(void **saved,void *stack,size_t bytes,void (*entry)(void *),void *);
     void (*switch_context)(void **saved,void *next);
+    void (*release_context)(void *saved);
 } cpm_task_arch;
 enum { CPM_THREAD_READY,CPM_THREAD_RUNNING,CPM_THREAD_SLEEPING,
        CPM_THREAD_WAIT_MUTEX,CPM_THREAD_WAIT_SEMAPHORE,CPM_THREAD_WAIT_JOIN,CPM_THREAD_ZOMBIE };
@@ -39,6 +42,8 @@ int cpm_semaphore_create(cpm_scheduler *,size_t initial,cpm_semaphore **);
 int cpm_semaphore_destroy(cpm_semaphore *);
 int cpm_semaphore_wait(cpm_semaphore *);
 int cpm_semaphore_post(cpm_semaphore *);
-/* Available only when linking the x86_64 context port. */
-const cpm_task_arch *cpm_task_arch_x86_64(void);
+/* Hosted validation provider; never used as a native kernel backend. */
+const cpm_task_arch *cpm_task_arch_hosted(void);
+/* Native provider for the architecture selected at build time. */
+const cpm_task_arch *cpm_task_arch_native(void);
 #endif

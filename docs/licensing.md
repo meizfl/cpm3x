@@ -13,3 +13,7 @@ notices remain in force and are not replaced by this project license.
 
 Release images must be accompanied by corresponding source and notices for
 all linked components. Dependency archives/revisions are recorded separately.
+
+- mtools: retained upstream GPL and per-file notices.
+- DejaVu Sans Mono boot font: retained Bitstream/DejaVu/Arev notices in
+  vendor/console-font/LICENSE; this asset is not relicensed as project code.

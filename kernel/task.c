@@ -53,8 +53,35 @@ static void *allocate(cpm_scheduler *s, size_t size) {
   return p;
 }
 static void release(cpm_scheduler *s, void *p) { cpm_free(s->allocator, p); }
+typedef struct {
+  cpm_context *parent, *child;
+} filesystem_clone;
 static int copy_mount(void *opaque, const char *name, const char *root) {
-  return cpm_mount(opaque, name, root);
+  filesystem_clone *clone = opaque;
+  char *cwd = NULL;
+  int r = cpm_mount(clone->child, name, root);
+  if (!r)
+    r = cpm_getcwd(clone->parent, name, &cwd);
+  if (!r && cpm_drive_writable(clone->parent, cwd) == CPM_READ_ONLY)
+    r = cpm_drive_protect(clone->child, name, 1);
+  cpm_free(clone->parent, cwd);
+  return r;
+}
+static int copy_cwd(void *opaque, const char *name, const char *root) {
+  filesystem_clone *clone = opaque;
+  char *cwd = NULL;
+  size_t n = 0;
+  int r;
+  (void)root;
+  r = cpm_getcwd(clone->parent, name, &cwd);
+  if (!r) {
+    while (cwd[n] && cwd[n] != ':')
+      ++n;
+    if (cwd[n] && cwd[n + 1] == '/' && cwd[n + 2])
+      r = cpm_chdir(clone->child, cwd);
+  }
+  cpm_free(clone->parent, cwd);
+  return r;
 }
 int cpm_scheduler_create(cpm_context *allocator, const cpm_task_arch *arch,
                          cpm_scheduler **out) {
@@ -68,12 +95,18 @@ int cpm_scheduler_create(cpm_context *allocator, const cpm_task_arch *arch,
   clear(s, sizeof(*s));
   s->allocator = allocator;
   s->arch = *arch;
+  int r = s->arch.prepare(&s->dispatcher, NULL, 0, NULL, NULL);
+  if (r) {
+    cpm_free(allocator, s);
+    return r;
+  }
   *out = s;
   return CPM_OK;
 }
 int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
                        cpm_u32 gid, cpm_process **out) {
   cpm_process *p;
+  filesystem_clone clone;
   int r;
   if (!s || !parent || !out)
     return CPM_INVALID;
@@ -84,9 +117,16 @@ int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
   p->scheduler = s;
   p->uid = uid;
   p->gid = gid;
+  clone.parent = parent;
+  clone.child = &p->context;
   r = cpm_init(&p->context, &parent->platform);
   if (!r)
-    r = cpm_visit_mounts(parent, copy_mount, &p->context);
+    r = cpm_visit_mounts(parent, copy_mount, &clone);
+  if (!r && parent->user_area)
+    r = cpm_select_user(&p->context, parent->user_area);
+  if (!r)
+    r = cpm_visit_mounts(parent, copy_cwd, &clone);
+  p->context.clock_delta = parent->clock_delta;
   if (!r && parent->current_drive)
     r = cpm_select_drive(&p->context, parent->current_drive);
   if (r) {
@@ -330,6 +370,8 @@ int cpm_thread_join(cpm_scheduler *s, cpm_thread *target, void **result) {
   *slot = target->next;
   if (s->last == target)
     s->last = NULL;
+  if (s->arch.release_context)
+    s->arch.release_context(target->saved);
   release(s, target->stack);
   release(s, target);
   return CPM_OK;
@@ -466,6 +508,8 @@ int cpm_scheduler_destroy(cpm_scheduler *s) {
     cpm_destroy(&p->context);
     release(s, p);
   }
+  if (s->arch.release_context)
+    s->arch.release_context(s->dispatcher);
   release(s, s);
   return CPM_OK;
 }

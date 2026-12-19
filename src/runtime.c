@@ -317,6 +317,8 @@ const char *cpm_error_string(int s)
     case CPM_EXISTS:return "destination already exists";
     case CPM_READ_ONLY:return "read-only file or filesystem";
     case CPM_ACCESS:return "access denied"; case CPM_BUSY:return "resource busy";
+    case CPM_DEADLOCK:return "deadlock detected";
+    case CPM_OWNER_DEAD:return "mutex owner died";
     case CPM_CORRUPT:return "invalid or corrupt data"; default:return "unknown error";
     }
 }

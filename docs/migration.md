@@ -35,3 +35,9 @@
 `mpm_I/02/proces.lit`, `mpm_I/03/xdos.asm`, `mpm_I/03/flag.asm`,
 `mpm_I/03/queue.asm`, `mpm_II/LITs/proces.lit`, `mpm_II/nucleus/xdos.asm`,
 `mpm_II/nucleus/bnkxdos.asm`, `mpm_II/nucleus/flag.asm`.
+
+Проверенный текущий этап: нативная RSX-цепочка, cwd/INITDIR и наследование
+файлового контекста, cooperative MP/M-like tasks с отдельными ABI-портами,
+target-newlib и собственный x86_64 GRUB BIOS/UEFI ISO. Многопользовательская
+защита, полный VFS/POSIX и GCC остаются незавершёнными задачами, не заглушками
+с фиктивным успехом. QEMU используется только как виртуальное оборудование.

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x.h"
 #include "cpm3x_rsx.h"
+#include "cpm3x_fb.h"
 #include "check.h"
 #include <string.h>
 
@@ -230,9 +231,22 @@ static void extensions(void)
     CHECK(cpm_bdos(&b,12,&result)==CPM_OK && result==0x32);
     cpm_destroy(&c);CHECK(f.active==0);
 }
+static void framebuffer_test(void)
+{
+    uint32_t pixels[12*32+2];cpm_framebuffer fb;size_t i;int white=0;
+    for(i=0;i<sizeof(pixels)/sizeof(*pixels);++i) pixels[i]=0x12345678;
+    CHECK(cpm_fb_init(&fb,pixels+1,12,32,12)==CPM_OK);
+    CHECK(cpm_fb_write(&fb,"A",1)==CPM_OK);
+    for(i=1;i<12*16;++i) white|=pixels[i]!=0;
+    CHECK(white && !pixels[1] && pixels[3]==0xe0e0e0);
+    for(i=0;i<200;++i) CHECK(cpm_fb_write(&fb,"X\n\r\b",4)==CPM_OK);
+    CHECK(pixels[0]==0x12345678 && pixels[12*32+1]==0x12345678);
+    CHECK(cpm_fb_init(&fb,pixels,11,32,12)==CPM_INVALID);
+    CHECK(cpm_fb_init(&fb,pixels,12,SIZE_MAX,12)==CPM_INVALID);
+}
 int main(void)
 {
-    dates(); offsets(); clocks(); runtime(); allocation_failures(); extensions();
+    dates(); offsets(); clocks(); runtime(); allocation_failures(); extensions(); framebuffer_test();
     puts("core: calendar cycle, Y2038, offsets, dynamic limits and failure cleanup passed");
     return 0;
 }
