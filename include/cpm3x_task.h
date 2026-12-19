@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#ifndef CPM3X_TASK_H
+#define CPM3X_TASK_H
+#include "cpm3x.h"
+typedef struct cpm_scheduler cpm_scheduler;
+typedef struct cpm_process cpm_process;
+typedef struct cpm_thread cpm_thread;
+typedef struct cpm_mutex cpm_mutex;
+typedef struct cpm_semaphore cpm_semaphore;
+typedef void *(*cpm_thread_entry)(void *);
+typedef struct {
+    size_t minimum_stack;
+    int (*prepare)(void **saved,void *stack,size_t bytes,void (*entry)(void *),void *);
+    void (*switch_context)(void **saved,void *next);
+} cpm_task_arch;
+enum { CPM_THREAD_READY,CPM_THREAD_RUNNING,CPM_THREAD_SLEEPING,
+       CPM_THREAD_WAIT_MUTEX,CPM_THREAD_WAIT_SEMAPHORE,CPM_THREAD_WAIT_JOIN,CPM_THREAD_ZOMBIE };
+/* Single-CPU cooperative kernel. Tick delivery is explicit; this interface
+ * does not claim preemption, SMP, memory protection or POSIX pthread ABI. */
+int cpm_scheduler_create(cpm_context *,const cpm_task_arch *,cpm_scheduler **);
+int cpm_scheduler_destroy(cpm_scheduler *);
+int cpm_scheduler_run(cpm_scheduler *);
+int cpm_scheduler_tick(cpm_scheduler *,cpm_u32 elapsed_ticks);
+int cpm_process_create(cpm_scheduler *,cpm_context *parent,cpm_u32 uid,cpm_u32 gid,cpm_process **);
+cpm_context *cpm_process_context(cpm_process *);
+void cpm_process_credentials(const cpm_process *,cpm_u32 *uid,cpm_u32 *gid);
+int cpm_thread_create(cpm_process *,cpm_thread_entry,void *,size_t stack_bytes,unsigned priority,cpm_thread **);
+int cpm_thread_state(const cpm_thread *);
+unsigned cpm_thread_priority(const cpm_thread *);
+int cpm_thread_yield(cpm_scheduler *);
+int cpm_thread_sleep(cpm_scheduler *,cpm_u32 ticks);
+int cpm_thread_join(cpm_scheduler *,cpm_thread *,void **result);
+int cpm_mutex_create(cpm_scheduler *,cpm_mutex **);
+int cpm_mutex_destroy(cpm_mutex *);
+int cpm_mutex_lock(cpm_mutex *);
+int cpm_mutex_unlock(cpm_mutex *);
+int cpm_mutex_consistent(cpm_mutex *);
+int cpm_semaphore_create(cpm_scheduler *,size_t initial,cpm_semaphore **);
+int cpm_semaphore_destroy(cpm_semaphore *);
+int cpm_semaphore_wait(cpm_semaphore *);
+int cpm_semaphore_post(cpm_semaphore *);
+/* Available only when linking the x86_64 context port. */
+const cpm_task_arch *cpm_task_arch_x86_64(void);
+#endif

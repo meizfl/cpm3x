@@ -1,0 +1,37 @@
+# План миграции CPM3X
+
+Принята пользовательская спецификация `filesystem-architecture.md`, версия 0.1.
+Последовательность сохраняет работающий hosted backend и нативный BDOS.
+
+1. Завершить нативные интерфейсы CP/M: цепочка RSX, оставшиеся утилиты,
+   тесты режимов BDOS/CCP; не выдавать сохранение байтов старой TPA за native SAVE.
+2. Развить текущий общий файловый API в VFS: логические тома, cwd каждого
+   процесса/диска, нативная иерархия A:/System, object/handle/descriptor,
+   component-wise lookup, ссылки, границы root, mount namespace, credentials.
+   Hosted и ext4 остаются отдельными backend. POSIX не дублирует данные.
+3. Перенести модель исполнения MP/M I/II: процессы, планирование потоков,
+   ожидания событий, очереди, mutex/priority inheritance, lifecycle/join,
+   независимый файловый контекст процесса. Планировщик C99, context-switch и
+   IRQ/таймер — архитектурный порт. MMU/SMP — отдельные уровни реализации.
+4. Выделить POSIX-подсистему поверх VFS/планировщика. Виртуальные /etc, /usr,
+   /var и OpenRC aliases следуют спецификации; UID/GID проверяются в VFS.
+   USER areas — историческая совместимость, не аутентификация.
+5. libc: самостоятельный target sysroot, без заголовков и syscalls Linux.
+   Newlib выбран как первый реальный libc provider. Дизайн liteos используется
+   как пример разделения backend/runtime/tests; его Zephyr POSIX и незавершённая
+   glibc не считаются готовыми независимыми портами CPM3X.
+6. GCC/binutils: cross compiler, target runtime и CRT; затем нативные compiler,
+   assembler и linker, запускаемые внутри CPM3X. Успешная сборка ядра GCC хоста
+   не является переносом GCC в CPM3X.
+7. BIOS/UEFI ISO: GRUB 2 / Multiboot2, x86_64 startup, память, консоль, ext4 system image,
+   загрузка и тестирование обеих firmware в QEMU. Установка на диск и драйверы
+   реального оборудования проверяются отдельно. ISO не загружает ядро Linux.
+
+Отдельные зависимости и инструменты собираются параллельно с миграцией, но
+каждая возможность отмечается реализованной только после исполняемых тестов.
+Новые networking/CP/NET, OpenRC, IPFilter и desktop-фазы не заменяют эти основы.
+
+Источники для сверки MP/M:
+`mpm_I/02/proces.lit`, `mpm_I/03/xdos.asm`, `mpm_I/03/flag.asm`,
+`mpm_I/03/queue.asm`, `mpm_II/LITs/proces.lit`, `mpm_II/nucleus/xdos.asm`,
+`mpm_II/nucleus/bnkxdos.asm`, `mpm_II/nucleus/flag.asm`.

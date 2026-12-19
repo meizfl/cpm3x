@@ -1,0 +1,22 @@
+/build*/
+*.o
+*.a
+/cpm3x
+/HELLO.COM
+/SORTFL.COM
+/KILLDU.COM
+/TOHEX.COM
+/FROMHEX.COM
+
+# Native utility launchers
+/*.COM
+# Local archives, private configuration, editor state, publish metadata
+/*.tar.*
+/.git/
+/.agents/
+/.codex/
+/.aws/
+/.repo/
+.env
+*.swp
+__pycache__/

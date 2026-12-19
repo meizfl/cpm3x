@@ -1,0 +1,15 @@
+# Licensing
+
+CPM3X project-authored code is licensed under GNU GPL version 3
+(SPDX: GPL-3.0-only); see LICENSE. Existing third-party and historical source
+notices remain in force and are not replaced by this project license.
+
+- lwext4: per-file BSD-3-Clause and GPL-2.0-or-later notices; retained LICENSE.
+- Newlib: mixed permissive licenses, retained COPYING.NEWLIB and file notices.
+- GRUB 2: GPL-3.0-or-later and individual third-party file notices.
+- xorriso/libburn/libisofs: retained upstream GPL and per-file licenses.
+- CP/M, MP/M, CP/NET and contributed historical sources: retained original
+  notices. Their inclusion as reference material does not relicense them.
+
+Release images must be accompanied by corresponding source and notices for
+all linked components. Dependency archives/revisions are recorded separately.

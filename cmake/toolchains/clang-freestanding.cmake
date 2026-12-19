@@ -1,0 +1,22 @@
+# Example: cmake -S . -B build-avr \
+#   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-freestanding.cmake \
+#   -DCPM3X_TARGET=avr -DCPM3X_MCU=atmega328p
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CPM3X_TARGET CPM3X_MCU)
+if(NOT CPM3X_TARGET)
+  message(FATAL_ERROR "Pass -DCPM3X_TARGET=<clang-target-triple>")
+endif()
+set(CMAKE_C_COMPILER clang)
+set(CMAKE_C_COMPILER_TARGET ${CPM3X_TARGET})
+set(CMAKE_C_FLAGS_INIT "-Os -ffreestanding -fno-builtin")
+if(CPM3X_TARGET STREQUAL "avr")
+  if(NOT CPM3X_MCU)
+    message(FATAL_ERROR "AVR requires -DCPM3X_MCU=<microcontroller>")
+  endif()
+  string(APPEND CMAKE_C_FLAGS_INIT " -mmcu=${CPM3X_MCU}")
+endif()
+set(CPM3X_HOSTED OFF CACHE BOOL "" FORCE)
+set(CPM3X_TESTS OFF CACHE BOOL "" FORCE)
+set(CPM3X_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(CPM3X_EXT4 OFF CACHE BOOL "" FORCE)
