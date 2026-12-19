@@ -1,16 +1,18 @@
 # CPM3X
 
-Нативный перенос CP/M на ISO C99. Программы и системные функции работают через
-обычные C-вызовы с указателями целевой платформы. Эмуляции 8080, Z80, 8086 или
-68000 нет. Hosted-режим переводит операции в вызовы ОС; для самостоятельной
-системы те же интерфейсы реализует адаптер платы.
+A native CP/M port to ISO C99, with its own developing kernel. Applications and
+system services use ordinary C calls and pointers for the target platform.
+There is no 8080, Z80, 8086, or 68000 CPU emulation. Hosted mode translates
+operations into host OS calls; standalone mode uses platform drivers.
 
-**Перенос пока частичный.** Есть работающее переносимое ядро, hosted-оболочка,
-расширенный BDOS, CCP, набор утилит и самостоятельный ext4 backend. Это ещё не полный эквивалент всех
-возможностей CP/M 3 и всех утилит из исходного комплекта. Точный статус —
-[docs/port-status.md](docs/port-status.md).
+**The port is still incomplete.** The project has a portable core, extended
+BDOS, CCP, utilities, a standalone ext4 backend, cooperative task scheduling,
+and an x86_64 prototype that boots through GRUB under BIOS and UEFI without a
+Linux kernel. Full CP/M compatibility, POSIX, a native GCC, persistent disk
+drivers, protected user processes, and timer preemption are still unfinished.
+See the [port status](docs/port-status.md) for the current scope.
 
-## Сборка и запуск
+## Build and run in hosted mode
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -24,92 +26,158 @@ ctest --test-dir build --output-on-failure
 ./build/cpm3x -c 'COPY "long input.txt" "long output.txt"'
 ```
 
-Можно также выполнить `make`. Для сборки только ядра без ОС:
+A Makefile is also available. To build just the portable core without a host OS
+adapter:
 
 ```sh
 make HOSTED=0 CC=your-c-compiler AR=your-archiver
 ```
 
-При смене компилятора используйте отдельный CMake build-каталог или сначала
-`make clean`. Не смешивайте объекты разных архитектур.
+Use a separate CMake build directory when changing compilers, or run
+`make clean` first. Do not mix object files for different architectures.
 
-Нативная `.COM` — обычный исполняемый файл **текущей архитектуры и ОС**:
-ELF в Linux, PE в Windows и т. п. Суффикс не означает старый плоский образ CP/M.
-Её запускает загрузчик ОС, без декодирования машинных инструкций. Отсутствующие
-команды ищутся как указанное имя, затем `.COM`/`.SUB`; порядок и дополнительные
-диски задаёт `SETDEF`. Из ненулевой пользовательской
-области дополнительно выполняется поиск в области 0. Коды завершения передаются
-вызывающему процессу. Команды не передаются в `sh`/`cmd`.
+In hosted mode, a native `.COM` is an ordinary executable for the **current
+architecture and host OS**: ELF on Linux, PE on Windows, and so on. The suffix
+does not indicate an old flat CP/M image. The host loader executes it directly;
+CPM3X does not decode its machine instructions. Commands are looked up by their
+exact name and with `.COM`/`.SUB` suffixes. `SETDEF` controls search order and
+additional drives. User area 0 is also searched from a nonzero user area.
+Exit status is returned to the caller. Commands are never passed to `sh` or
+`cmd` for evaluation.
 
-Программа [examples/hello.c](examples/hello.c) показывает нативные вызовы BDOS.
-Новым приложениям следует использовать `cpm_open`, `cpm_write_all`,
-`cpm_clock_get` и остальные функции [include/cpm3x.h](include/cpm3x.h).
-Старый FCB нужен только при переносе кода, который ещё зависит от него.
+[examples/hello.c](examples/hello.c) demonstrates native BDOS calls. New
+applications should use `cpm_open`, `cpm_write_all`, `cpm_clock_get`, and the
+other functions in [include/cpm3x.h](include/cpm3x.h). Legacy FCBs are intended
+for porting source code that still depends on that format.
 
-## Что ограничивает размеры
+## Standalone kernel and ISO
 
-В новом API нет области TPA на 64 КБ, 16-битных адресов, имён 8.3, массива на
-16 дисков, 128-байтной командной строки или фиксированного числа аргументов.
-Буферы, таблицы дисков и строки выделяются динамически. Файлы обрабатываются
-потоком, позиции представлены двумя 32-битными частями. Реальные ограничения —
-`size_t`, доступная память, компилятор, ОС и файловая система. Hosted-адаптер
-проверяет предел знакового 64-битного файлового смещения и отвергает переполнение.
+The PC x86_64 prototype boots through **GRUB 2 under BIOS and UEFI**, using
+CPM3X's own kernel. It does not load Linux or use Linux system calls.
+Kernel policy, BDOS, CCP, ext4 integration, and scheduling are C99. Minimal
+assembly is isolated to CPU entry, special instructions, and context switching.
+Separate context ports exist for x86_64/x86_32, ARM32/ARM64, and RISC-V32/64.
 
-На 8-битном процессоре это не создаёт физически отсутствующую память. Если
-компилятор предоставляет только 16-битные указатели, размер отдельного объекта
-ограничен его моделью памяти. Ядро не требует единого непрерывного массива 64 КБ
-для потокового файлового I/O. ED и операции обработки текста могут выделять
-буферы пропорционально редактируемому содержимому.
+```sh
+tools/build-newlib.sh
+tools/build-boot-tools.sh
+tools/build-iso.sh
+```
 
-Форматы совместимости сохраняют свои ограничения: FCB — 36 байт, имя — 8.3,
-запись — 128 байт, поля номера записи и даты конечны. Расширенный API обходит
-эти форматы; переполнения старых полей возвращают ошибку вместо обрезания.
+The resulting image is `build-system/CPM3X.iso`. Build requirements and QEMU
+BIOS/UEFI tests are described in [docs/boot.md](docs/boot.md). The process/thread
+model and its current limitations are documented in [docs/tasks.md](docs/tasks.md).
 
-## Диски и пользовательские области
+The ISO currently uses a temporary ext4 RAM volume and built-in C commands.
+Changes are lost on power-off. Native kernel, target-newlib, task-stack, and
+filesystem smoke tests run inside QEMU. Booting an ISO does **not** mean that
+the entire CP/M, POSIX, or toolchain port is complete. Hosted `.COM` executables
+are not yet claimed to run in the standalone kernel: that requires its own
+executable loader and userspace ABI.
 
-`A:` по умолчанию указывает на каталог запуска; `--root directory` меняет его.
-`MOUNT WORK /path` добавляет диск, `WORK:` выбирает его. Имена дисков имеют
-произвольную длину, их таблица растёт динамически. Нативные пути сохраняют
-регистр; FCB-вызовы сопоставляют имена без учёта регистра.
+The accepted filesystem design is in the
+[architecture specification](docs/filesystem-architecture.md), with the
+[migration plan](docs/migration.md) tracking the work toward it.
 
-`USER area` выбирает пользовательскую область; `USER` показывает текущую.
-Область `0` — корень диска, остальные размещаются в
-`.cpm3x-users/area/`. У нативного API нет предела 15/31: допустимы числовые
-или именованные области из букв, цифр, `_` и `-`. Каталоги создаются по мере
-надобности. Абсолютные пути сохраняют значение в хостовой ОС.
+## Size and memory limits
 
-Дочерние приложения с `cpm_host_init(&context, NULL)` наследуют диски, выбранную
-область, сдвиг часов, программную RO-защиту и настройки сеанса через `CPM3X_STATE`. Это не системная изоляция: приложения
-сохраняют обычные права своего процесса, а прямые вызовы libc имеют семантику ОС.
+The new API has no mandatory 64 KiB TPA, 16-bit guest addresses, 8.3 filenames,
+fixed 16-drive table, 128-byte command line, or fixed argument count. Buffers,
+drive tables, and strings are allocated dynamically. File I/O is streamed;
+file positions are represented by two 32-bit words. Actual limits come from
+`size_t`, available memory, the compiler, the OS, and the filesystem. The
+hosted adapter checks signed 64-bit file-offset bounds and rejects overflow.
 
-## Время после 2038 года
+This does not create physical memory on an 8-bit processor. A compiler with
+16-bit pointers still limits individual objects according to its memory model.
+Streaming file I/O does not require one contiguous 64 KiB buffer. ED and text
+processing operations may allocate memory proportional to their input.
 
-В ядре время — `int32_t days` от 1970-01-01 и `uint32_t seconds` внутри суток.
-Нет signed 32-bit Unix timestamp и зависимости от `time_t`. Поддерживается
-григорианский календарь для лет 1–9999, включая корректные 2000, 2100 и 2400.
-64-битная арифметика ядру для этого не нужна. Фиксированный 8-байтный формат
-сериализуется явно в little-endian, без записи C-структур на диск.
+Compatibility formats retain their own bounds: a 36-byte FCB, 8.3 names,
+128-byte records, and finite record-number and date fields. The extended API
+avoids these formats; overflow in legacy fields returns an error instead of
+silently truncating values.
 
-POSIX-адаптер использует 64-битные `time_t` и `off_t`: на Linux включает
-`_TIME_BITS=64` и `_FILE_OFFSET_BITS=64` до системных заголовков и проверяет
-размеры при компиляции. Windows-ветка получает UTC через `GetSystemTime`.
-Старая CP/M-дата имеет отдельный предел — 2157-06-05; за ним BDOS 105 возвращает
-ошибку. Расширенные функции 200/201 и нативный API продолжают работать.
+The early PC kernel has additional bring-up limits, including a bootstrap
+mapping of the first 4 GiB and a heap backed by one usable memory-map region.
+A complete physical/virtual memory manager is still required; see
+[boot limitations](docs/boot.md).
 
-`DATE` выводит UTC, `DATE 2040-01-01T00:00:00Z` задаёт часы CP/M.
-В hosted-режиме это локальный сдвиг часов контекста, который наследуется
-дочерними программами. Системные часы ОС не изменяются. Адаптер платы может
-реализовать `clock_set` для RTC.
+## Drives, directories, and user areas
 
-## Переносимость
+In hosted mode, `A:` defaults to the current host directory; `--root directory`
+changes it. `MOUNT WORK /path` adds a logical drive, and `WORK:` selects it.
+Drive names can have arbitrary length, and the table grows dynamically. Native
+filenames are case-sensitive; FCB operations match names without case sensitivity.
 
-Ядро не использует libc, POSIX, `long long`, приведение указателей к числам,
-упакованные структуры или порядок байтов процессора. Нужен C99-компилятор
-с 8-битным байтом и типами `uint8_t`, `uint16_t`, `uint32_t`, `int32_t`.
-Адаптер передаётся через таблицу `cpm_platform`.
+Each context keeps a separate current directory for each drive:
+
+```text
+A:/file.txt    Absolute path on A:
+A:file.txt     Relative to the current directory on A:
+file.txt       Relative to the current directory on the selected drive
+```
+
+`CD`/`CHDIR` changes directories, `PWD` displays the current directory, and
+`MKDIR`/`RMDIR` manage directories. `INITDIR` creates the native system hierarchy,
+including `A:/System/`, `A:/Users/`, and `A:/Temp/`. Its native meaning differs
+from the historical CP/M directory-formatting utility.
+
+`USER area` selects a historical CP/M user area; `USER` displays the selection.
+Area `0` is the drive root, while other areas use `.cpm3x-users/area/`.
+The native API has no 15/31-area limit: areas may use letters, digits, `_`, and
+`-`. Directories are created as needed. Raw absolute host paths retain their
+host meaning in the hosted adapter.
+
+Child applications initialized with `cpm_host_init(&context, NULL)` inherit
+mounts, current directories, user area, clock offset, software read-only
+protection, and session settings through `CPM3X_STATE`. This is a compatibility
+context, not OS-level isolation: applications retain their normal host-process
+permissions, and direct libc calls retain host OS semantics.
+
+CP/M user areas are not authentication or privilege elevation. The full shared
+VFS, component-wise link resolution, process roots, UID/GID enforcement, and
+POSIX namespace mappings from the architecture specification are still under
+development. The current path normalizer is not a security sandbox.
+
+## Time beyond 2038
+
+Core time consists of `int32_t days` since 1970-01-01 and `uint32_t seconds`
+within the day. It does not depend on signed 32-bit Unix seconds or `time_t`.
+The Gregorian calendar supports years 1–9999, including the correct rules for
+2000, 2100, and 2400. This representation requires no 64-bit arithmetic in the
+portable core. Its fixed eight-byte encoding is explicitly little-endian;
+C structs are not written directly to disk.
+
+The POSIX host adapter requires 64-bit `time_t` and `off_t`. On Linux it defines
+`_TIME_BITS=64` and `_FILE_OFFSET_BITS=64` before system headers and checks the
+type sizes at compile time. The Windows branch reads UTC through
+`GetSystemTime`. Legacy CP/M dates have a separate upper bound of 2157-06-05;
+BDOS 105 returns an error beyond that date. Extended calls 200/201 and the
+native API remain available.
+
+`DATE` prints UTC. `DATE 2040-01-01T00:00:00Z` sets the CP/M clock. In hosted
+mode this is a context-local offset inherited by child applications; it does
+not change the host OS clock. A board adapter can implement `clock_set` for
+its RTC. The PC prototype reads the century-register location from ACPI and
+can update the hardware RTC when that interface is available.
+
+The standalone newlib build also checks that `time_t` and `off_t` are at least
+64 bits. QEMU tests cover RTC dates beyond 2038 and setting the clock to 2100.
+Firmware limitations, including the observed OVMF century reset before kernel
+entry, are documented in [docs/boot.md](docs/boot.md).
+
+## Portability
+
+The portable core uses no libc/POSIX services, `long long`, packed structures,
+pointer-to-integer conversions, or native byte-order assumptions. It requires
+a C99 compiler with eight-bit bytes and `uint8_t`, `uint16_t`, `uint32_t`, and
+`int32_t`. Platform services are supplied through the `cpm_platform` table.
+Hardware-specific code and the ext4/newlib integration have separate requirements.
 
 ```sh
 sh tools/check-portability.sh
+sh tools/check-context-ports.sh
 
 cmake -S . -B build-avr \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-freestanding.cmake \
@@ -117,29 +185,32 @@ cmake -S . -B build-avr \
 cmake --build build-avr
 ```
 
-Матрица проверяет компиляцию ядра для AVR (8-битный процессор), MSP430
-(16 бит), i386, ARM, AArch64, big-endian MIPS, RISC-V 32/64 и WebAssembly.
-Это **компиляция объектов/библиотеки**, а не подтверждение загрузки ОС на плате.
-Для bare metal нужны драйверы памяти, консоли, файловой системы, часов и
-загрузчик нативных программ конкретной платформы. Эти драйверы ещё не написаны.
-Hosted Linux проверяется запуском; Windows-ветка пока не проверена сборкой.
+The core compile matrix covers AVR (8-bit CPU), MSP430 (16-bit CPU), i386, ARM,
+AArch64, big-endian MIPS, RISC-V32/64, and WebAssembly. Context-port checks cover
+several integer/floating-point ABIs. These are **object/library compilation
+checks**, not proof that the OS boots on every board.
 
-## Программы из предоставленного набора
+Standalone targets need platform memory, console, storage, clock, interrupt,
+and executable-loader implementations. A PC bring-up adapter exists; complete
+board support for the other architectures is still needed. Hosted Linux is
+execution-tested. The Windows branch has not yet been build-tested.
 
-В `programs/` находятся адаптированные C99-версии:
+## Contributed programs
 
-| Нативная программа | Исходник | Изменения |
+`programs/` contains adapted C99 versions from the supplied source collection:
+
+| Native program | Original source | Changes |
 | --- | --- | --- |
-| `SORTFL.COM` | `cpm68k_pgms/utils/sortfl.c` | Динамические строки и таблица вместо 1000 × 128 |
-| `KILLDU.COM` | `cpm68k_pgms/utils/killdu.c` | Нет 128-байтных буферов; сохраняется последняя строка без LF |
-| `TOHEX.COM` | `cpm68k_pgms/utils/tohex.c` | Потоковое чтение; расширенный номер записи; старый формат через `--legacy` |
-| `FROMHEX.COM` | `cpm68k_pgms/utils/FROMHEX.C` | Оба формата; проверки EOF, номера и checksum; удаление незавершённого результата |
+| `SORTFL.COM` | `cpm68k_pgms/utils/sortfl.c` | Dynamic lines and tables replace the fixed 1000 × 128 layout |
+| `KILLDU.COM` | `cpm68k_pgms/utils/killdu.c` | Removes fixed 128-byte buffers; preserves a final line without LF |
+| `TOHEX.COM` | `cpm68k_pgms/utils/tohex.c` | Streaming input and extended record numbers; old format via `--legacy` |
+| `FROMHEX.COM` | `cpm68k_pgms/utils/FROMHEX.C` | Reads both formats; checks EOF, record numbers, and checksums; removes incomplete output |
 
-В оригиналах есть CR-окончания, завершающие CP/M-байты и местами повреждённые
-хвосты. Они сохранены как получены; исправления находятся в новых файлах.
-`TOHEX`/`FROMHEX` описаны Robert Heller в исходном `utils/HEX.MAN`.
-Расширенный формат `;X` использует 16 hex-цифр номера записи вместо четырёх.
-Он устраняет предел старого формата примерно в 2 МБ; `FROMHEX` распознаёт оба.
+Some originals contain CR line endings, CP/M end markers, and damaged tails.
+They are preserved as supplied; adaptations are kept in new files.
+Robert Heller's original `utils/HEX.MAN` describes `TOHEX`/`FROMHEX`.
+The extended `;X` format uses 16 hexadecimal record-number digits instead of
+four, removing the old roughly 2 MB format limit. `FROMHEX` recognizes both.
 
 ```sh
 ./build/cpm3x ./build/SORTFL.COM < input.txt
@@ -148,47 +219,60 @@ Hosted Linux проверяется запуском; Windows-ветка пок�
 ./build/cpm3x ./build/FROMHEX.COM dump.hex restored.dat
 ```
 
-## Проверки
+## Standalone storage: ext4
 
-CTest проверяет полный 400-летний календарный цикл, границу 2038 года,
-сериализацию и предел старого формата даты, отказы выделения памяти,
-частичные записи, длинные строки и 6001 аргумент, более 26 дисков,
-пользовательские области, наследование контекста и FCB-поиск/чтение/запись.
-Hosted-тест создаёт разреженный файл больше 4 ГБ и запускает нативную `.COM`.
-Интеграционный тест перенесённых программ проверяет сортировку, удаление
-дубликатов, HEX round-trip больше 2 МБ и повреждённые входные данные.
-Python нужен только для этого интеграционного теста, реализация системы — C.
-
-Для AddressSanitizer/UBSan: `-DCPM3X_SANITIZE=ON`. В средах под `ptrace`
-LeakSanitizer может не работать; там можно выполнить
-`ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build --output-on-failure`.
-Это отключает только поиск утечек, не ASan/UBSan; освобождение ресурсов ядра
-дополнительно проверяется тестовым аллокатором.
-
-## Самостоятельная система: ext4
-
-Hosted-режим работает на любой ФС хостовой ОС. Для self-host основной ФС
-служит ext4 через `cpm_block_device` из [include/cpm3x_ext4.h](include/cpm3x_ext4.h).
-Драйвер платы передаёт чтение/запись секторов и sync; ext4 не использует
-системный mount. [include/cpm3x_selfhost.h](include/cpm3x_selfhost.h) предоставляет
-точку входа `cpm_selfhost_run(board, storage)` с PROFILE.SUB и CCP.
-Плата предоставляет startup, console, allocator, RTC и загрузчик нативных программ.
+Hosted mode uses the host filesystem, whatever its type. Standalone mode uses
+ext4 through `cpm_block_device` in [include/cpm3x_ext4.h](include/cpm3x_ext4.h).
+A board driver provides sector reads/writes and synchronization; this backend
+does not use the host's mount service.
+[include/cpm3x_selfhost.h](include/cpm3x_selfhost.h) provides
+`cpm_selfhost_run(board, storage)`, with `PROFILE.SUB` and CCP support. The board
+supplies startup, console, allocation, RTC, and native executable loading.
+The PC ISO uses `A:/System/Config/Startup.SUB` for its startup commands.
 
 ```sh
-# Hosted без ext4-зависимости
+# Hosted build without the ext4 dependency
 cmake -S . -B build-host -DCPM3X_EXT4=OFF
-# Библиотеки для self-host (кросс-компилятор задаётся toolchain)
-cmake -S . -B build-system -DCPM3X_HOSTED=OFF -DCPM3X_TESTS=OFF -DCPM3X_EXT4=ON
-cmake --build build-system
+# Standalone libraries; select a cross compiler through a toolchain file
+cmake -S . -B build-selfhost -DCPM3X_HOSTED=OFF -DCPM3X_TESTS=OFF -DCPM3X_EXT4=ON
+cmake --build build-selfhost
 ```
 
-Том монтируется явно и никогда не форматируется автоматически. Отдельный
-`cpm_ext4_format` создаёт ext4 на отключённом устройстве по явному вызову.
-Профиль, ограничения и точный статус всех утилит описаны в
-[docs/port-status.md](docs/port-status.md). Источник закреплённой зависимости
-и локальные исправления: [vendor/lwext4/CPM3X-UPSTREAM.md](vendor/lwext4/CPM3X-UPSTREAM.md).
+Volumes are mounted explicitly and never formatted automatically.
+`cpm_ext4_format` formats an unmounted device only when explicitly called.
+Filesystem profiles, bounds, and utility coverage are described in
+[docs/port-status.md](docs/port-status.md). The pinned upstream revision and
+local changes are documented in
+[vendor/lwext4/CPM3X-UPSTREAM.md](vendor/lwext4/CPM3X-UPSTREAM.md).
 
-## Лицензия
+## Verification
 
-Наш код CPM3X — GNU GPL v3; см. [LICENSE](LICENSE). Исходные лицензии
-зависимостей и исторических исходников сохранены: [docs/licensing.md](docs/licensing.md).
+CTest covers a complete 400-year calendar cycle, the 2038 boundary, timestamp
+encoding and legacy date bounds, allocation failures, partial writes, long
+lines, 6001 arguments, more than 26 drives, user areas, inherited contexts,
+RSX chains, and FCB search/read/write. Hosted tests create a sparse file larger
+than 4 GiB and execute a native `.COM`. Program tests cover sorting, duplicate
+removal, HEX round trips larger than 2 MB, and malformed inputs.
+
+Task tests exercise separate stacks, round-robin scheduling, join, waits,
+semaphores, priority inheritance, owner death, and independent floating-point
+rounding modes. Ext4 images are checked independently with e2fsprogs.
+`tests/boot.py` boots the same ISO under QEMU BIOS and UEFI, tests the native
+kernel and filesystem, and captures both displays. Python is used for build
+and test tooling, not as the OS implementation language.
+
+Enable AddressSanitizer/UBSan with `-DCPM3X_SANITIZE=ON`. LeakSanitizer may not
+work under `ptrace`; in that environment, use:
+
+```sh
+ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build --output-on-failure
+```
+
+This disables leak detection only, leaving ASan/UBSan enabled. Core resource
+cleanup is also checked with a test allocator.
+
+## License
+
+Project-authored CPM3X code is licensed under GNU GPL version 3; see
+[LICENSE](LICENSE). Dependencies and historical sources retain their original
+licenses and notices; see [docs/licensing.md](docs/licensing.md).
