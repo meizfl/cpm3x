@@ -11,6 +11,9 @@
 #include "cpm3x_newlib.h"
 #include "cpm3x_posix.h"
 #include "cpm3x_identity.h"
+#include "cpm3x_program.h"
+#include "cpm3x_tty.h"
+#include <signal.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <dirent.h>
@@ -53,7 +56,7 @@ void cpm_pc_putc(unsigned char ch) {
     (void)cpm_fb_write(&screen, &ch, 1);
 }
 int cpm_pc_getc(int blocking) {
-  static int shift;
+  static int shift,control;
   static const char keys[] =
       "\0\x1b"
       "1234567890-=\b\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -62,7 +65,9 @@ int cpm_pc_getc(int blocking) {
       return cpm_arch_in8(0x3f8);
     if (cpm_arch_in8(0x64) & 1) {
       unsigned scan = cpm_arch_in8(0x60);
-      if (scan == 42 || scan == 54)
+      if(scan==29)control=1;
+      else if(scan==157)control=0;
+      else if (scan == 42 || scan == 54)
         shift = 1;
       else if (scan == 170 || scan == 182)
         shift = 0;
@@ -72,6 +77,8 @@ int cpm_pc_getc(int blocking) {
           ch = (unsigned char)(ch - 'a' + 'A');
         else if (shift && ch == ';')
           ch = ':';
+        if(control && ch>=97 && ch<=122)ch=(unsigned char)(ch-96);
+        else if(control && ch>=64 && ch<=95)ch=(unsigned char)(ch-64);
         return ch;
       }
     }
@@ -207,6 +214,15 @@ static int output(void *o, const void *data, size_t n) {
     cpm_pc_putc(*p++);
   return CPM_OK;
 }
+static int tty_input(void *opaque,cpm_u8 *byte,int blocking) {
+  int n;(void)opaque;n=cpm_pc_getc(blocking);if(n<0)return CPM_AGAIN;*byte=(cpm_u8)n;return CPM_OK;
+}
+static int tty_output(void *opaque,const void *data,size_t size) {
+  const unsigned char *p=data;(void)opaque;
+  for(size_t i=0;i<size;++i){serial_put(p[i]);if(screen.pixels)(void)cpm_fb_write(&screen,p+i,1);}
+  return CPM_OK;
+}
+static int tty_signal(void *opaque,int sig) { (void)opaque;return cpm_program_terminal_signal(sig); }
 static int input(void *o, cpm_u8 *ch) {
   (void)o;
   *ch = (cpm_u8)cpm_pc_getc(1);
@@ -748,10 +764,65 @@ static int namespace_test(cpm_context *context) {
   if(!r) r=long_directory_test(context);
   return r;
 }
+static int program_test(cpm_context *context) {
+  static const struct { int argc,status;const char *args[5]; } cases[]={
+    {3,0,{"busybox","echo","CPM3X BUSYBOX ELF PASS"}},
+    {2,0,{"busybox","--list"}},
+    {2,0,{"busybox","pwd"}},
+    {3,0,{"busybox","cat","/volumes/A/System/Resources/Welcome.txt"}},
+    {3,0,{"busybox","ls","/etc"}},
+    {4,0,{"busybox","printf","%s\n","CPM3X BUSYBOX PRINTF PASS"}},
+    {2,0,{"busybox","true"}},
+    {2,1,{"busybox","false"}},
+    {3,0,{"busybox","uname","-a"}},
+    {4,0,{"busybox","sh","-c","uname -a; echo CPM3X-SH-PASS"}},
+    {4,0,{"busybox","sh","-c","exec /bin/busybox.COM uname -a"}}
+  };
+  int r,status,pid;
+  for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+    status=-1;r=cpm_program_execute(NULL,context,"A:/System/Bin/busybox.COM",cases[i].argc,cases[i].args,&status);
+    if(r || status!=cases[i].status){printf("BusyBox case %u: error %d status %d\n",(unsigned)i,r,status);return r?r:CPM_INVALID;}
+  }
+  puts("CPM3X BUSYBOX APPS PASS: echo cat pwd ls printf true false");
+  const char *args[]={"native-app",NULL};
+  r=cpm_program_execute(NULL,context,"A:/System/Bin/native-app.COM",1,args,&status);
+  if(r || status)return r?r:CPM_INVALID;
+  const char *exec_args[]={"native-app","exec"};
+  r=cpm_program_execute(NULL,context,"A:/System/Bin/native-app.COM",2,exec_args,&status);
+  if(r || status)return r?r:CPM_INVALID;
+  const char *mutate_args[]={"native-app","mutate-argv","replacement"};
+  r=cpm_program_execute(NULL,context,"A:/System/Bin/native-app.COM",3,mutate_args,&status);
+  if(r || status)return r?r:CPM_INVALID;
+  const char *term_args[]={"native-app","terminate"};
+  r=cpm_program_execute(NULL,context,"A:/System/Bin/native-app.COM",2,term_args,&status);
+  if(r || status!=128+SIGTERM)return r?r:CPM_INVALID;
+  const char *suspend_args[]={"native-app","suspend"};
+  r=cpm_program_spawn(context,"A:/System/Bin/native-app.COM",2,suspend_args,&pid);
+  if(!r && cpm_program_wait(pid,&status)!=CPM_AGAIN)r=CPM_INVALID;
+  if(!r)r=cpm_program_kill(pid,SIGUSR1);
+  if(!r)r=cpm_program_wait(pid,&status);
+  if(r || status)return r?r:CPM_INVALID;
+  r=cpm_program_spawn(context,"A:/System/Bin/native-app.COM",1,args,&pid);
+  if(!r)r=cpm_program_kill(pid,SIGSTOP);
+  if(!r && cpm_program_wait(pid,&status)!=CPM_AGAIN)r=CPM_INVALID;
+  if(!r)r=cpm_program_kill(pid,SIGCONT);
+  if(!r)r=cpm_program_wait(pid,&status);
+  if(r || status)return r?r:CPM_INVALID;
+  if(cpm_program_kill(pid,0)!=CPM_NOT_FOUND)return CPM_INVALID;
+  r=cpm_program_spawn(context,"A:/System/Bin/native-app.COM",1,args,&pid);
+  if(!r)r=cpm_program_kill(pid,SIGSTOP);
+  if(!r && cpm_program_wait(pid,&status)!=CPM_AGAIN)r=CPM_INVALID;
+  if(!r)r=cpm_program_kill(pid,SIGKILL);
+  if(!r)r=cpm_program_wait(pid,&status);
+  if(r || status!=SIGKILL)return r?r:CPM_INVALID;
+  puts("CPM3X PROCESS SIGNAL PASS: terminate, stop, continue, kill and reap");
+  return CPM_OK;
+}
 void cpm_kernel_start(uint32_t magic, uint32_t information) {
   cpm_platform board = {0};
   cpm_block_device disk = {0};
   cpm_ext4 *filesystem = NULL;
+  cpm_tty *terminal = NULL;
   cpm_context context;
   int r, initialized = 0;
   char *allocation;
@@ -800,6 +871,8 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
   board.console_write = output;
   board.console_ready = ready;
   board.console_raw_read = raw;
+  board.execute = cpm_program_execute;
+  board.execute_with_namespace = 1;
   board.clock_get = clock_get;
   board.clock_set = century_register ? clock_set : NULL;
   disk.sector_size = 512;
@@ -850,6 +923,12 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = namespace_test(&context);
   if (!r)
     puts("CPM3X POSIX NAMESPACE PASS: aliases, cwd, links, stat and directory streams");
+  if(!r) {
+    cpm_tty_ops ops={NULL,tty_input,tty_output,tty_signal};
+    r=cpm_tty_create(&context,&ops,&terminal);
+    if(!r)r=cpm_fd_set_tty(&context,terminal);
+  }
+  if(!r)r=program_test(&context);
   if (!r) {
     const char *args[] = {"SUBMIT", "A:/System/Config/Startup.SUB"};
     r = cpm_command(&context, 2, args);
@@ -863,6 +942,7 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
   (void)cpm_newlib_bind(NULL);
   if (initialized)
     cpm_destroy(&context);
+  if(terminal)cpm_tty_destroy(terminal);
   if (filesystem)
     (void)cpm_ext4_unmount(filesystem);
   puts("CPM3X HALTED");

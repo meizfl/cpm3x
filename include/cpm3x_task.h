@@ -29,7 +29,7 @@ typedef struct {
 } cpm_task_runtime;
 int cpm_scheduler_set_runtime(cpm_scheduler *, const cpm_task_runtime *);
 enum { CPM_THREAD_READY,CPM_THREAD_RUNNING,CPM_THREAD_SLEEPING,
-       CPM_THREAD_WAIT_MUTEX,CPM_THREAD_WAIT_SEMAPHORE,CPM_THREAD_WAIT_JOIN,CPM_THREAD_WAIT_IO,CPM_THREAD_ZOMBIE };
+       CPM_THREAD_WAIT_MUTEX,CPM_THREAD_WAIT_SEMAPHORE,CPM_THREAD_WAIT_JOIN,CPM_THREAD_WAIT_IO,CPM_THREAD_ZOMBIE,CPM_THREAD_STOPPED };
 /* Single-CPU cooperative kernel. Tick delivery is explicit; this interface
  * does not claim preemption, SMP, memory protection or POSIX pthread ABI. */
 int cpm_scheduler_create(cpm_context *,const cpm_task_arch *,cpm_scheduler **);
@@ -41,6 +41,9 @@ int cpm_scheduler_tick(cpm_scheduler *,cpm_u32 elapsed_ticks);
 int cpm_scheduler_bind_io(cpm_scheduler *, cpm_context *);
 /* Interrupt blocked I/O; signal dispatch chooses the thread separately. */
 int cpm_thread_interrupt_io(cpm_scheduler *, cpm_thread *);
+int cpm_thread_stop(cpm_scheduler *);
+int cpm_thread_wait_signal(cpm_scheduler *);
+int cpm_thread_continue(cpm_scheduler *,cpm_thread *);
 /* Trusted kernel factory, not a user API for selecting arbitrary IDs. */
 int cpm_process_create(cpm_scheduler *,cpm_context *parent,cpm_u32 uid,cpm_u32 gid,cpm_process **);
 cpm_context *cpm_process_context(cpm_process *);

@@ -13,6 +13,7 @@ if [ ! -f "$tools/share/grub/unicode.pf2" ]; then
     "$tools/bin/grub-mkfont" -s 16 -o "$tools/share/grub/unicode.pf2" "$project/vendor/console-font/DejaVuSansMono.ttf"
 fi
 "$project/tools/build-system.sh" "$output"
+"$project/tools/build-busybox.sh" "$output"
 "$tools/bin/grub-file" --is-x86-multiboot2 "$output/CPM3X.ELF"
 cmake -S "$project" -B "$output/image-tools" -DCPM3X_TESTS=OFF -DCPM3X_PROGRAMS=OFF -DCPM3X_EXT4=OFF -DCPM3X_TASKS=OFF
 cmake --build "$output/image-tools" --target cpm3x -j"${JOBS:-4}"
@@ -29,6 +30,10 @@ TEXT
 cat > "$root/System/Config/Startup.SUB" <<'TEXT'
 TYPE A:/System/Resources/Welcome.txt
 TEXT
+cp "$output/busybox.COM" "$root/System/Bin/busybox.COM"
+chmod 755 "$root/System/Bin/busybox.COM"
+cp "$output/native-app.COM" "$root/System/Bin/native-app.COM"
+chmod 755 "$root/System/Bin/native-app.COM"
 truncate -s 64M "$output/System.ext4"
 mkfs.ext4 -q -F -b 4096 -I 256 -O ^metadata_csum_seed,^orphan_file -d "$root" "$output/System.ext4"
 cp "$output/CPM3X.ELF" "$stage/System/Kernel/CPM3X.ELF"

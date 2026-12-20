@@ -147,8 +147,8 @@ has not yet been implemented for native hosted executables.
 CP/M user areas are not authentication or privilege elevation. POSIX aliases
 and UID/GID discretionary access checks use the shared VFS. The complete POSIX
 subsystem remains under development. Path-based hosted backends and process roots are not an OS security
-sandbox. After POSIX is complete, BusyBox will be cross-compiled for the CPM3X
-ABI and tested on the native kernel.
+sandbox. BusyBox now has a separate native ELF build for this kernel;
+see [the native port and its limits](docs/busybox.md).
 
 ## POSIX descriptor foundation
 
@@ -192,10 +192,11 @@ checks directory search, file access, parent mutation permissions and sticky
 ownership rules; newlib exposes credential changes and chown/lchown. New ext4
 inodes receive the creating identity and inherit setgid directory groups.
 
-Process execution and isolation, remaining credential/libc facilities, signals
-and terminal support remain unfinished. See
-[POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
-has not yet been ported or executed.
+Native ELF loading, PID/exit/reap, execve, cooperative signals and a basic
+termios line discipline are implemented. The native BusyBox profile and its
+limits are described in [BusyBox](docs/busybox.md). A full BusyBox defconfig,
+fork, protected user processes and complete POSIX remain unfinished. See
+[POSIX progress](docs/posix.md) for the exact contract.
 
 ## Time beyond 2038
 

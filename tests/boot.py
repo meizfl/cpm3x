@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-boot-") as temporary:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT)
         transcript = bytearray()
-        sent = False
+        phase = 0
         selector = selectors.DefaultSelector()
         selector.register(process.stdout, selectors.EVENT_READ)
         deadline = time.monotonic() + 40
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-boot-") as temporary:
                         transcript.extend(block)
                     else:
                         selector.unregister(key.fileobj)
-                if not sent and b"A> " in transcript:
+                if phase == 0 and b"A> " in transcript:
                     with socket.socket(socket.AF_UNIX) as qmp:
                         qmp.settimeout(5)
                         qmp.connect(str(qmp_path))
@@ -70,9 +70,33 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-boot-") as temporary:
                                 if "return" in response:
                                     break
                                 assert "error" not in response, response
-                    process.stdin.write(b"PWD ! DATE ! DATE 2100-03-01T01:02:03Z ! DATE ! COPY A:/System/Resources/Welcome.txt A:/Temp/boot-check.txt ! SET A:/Temp/boot-check.txt [STAMP] ! TYPE A:/Temp/boot-check.txt ! EXIT\n")
+                    process.stdin.write(b"A:/System/Bin/busybox.COM cat\nCPM3X TTY CAT LINE\r")
                     process.stdin.flush()
-                    sent = True
+                    phase = 1
+                if phase == 1 and transcript.count(b"CPM3X TTY CAT LINE") >= 2:
+                    process.stdin.write(b"\x04")
+                    process.stdin.flush()
+                    phase = 2
+                if phase == 2 and transcript.count(b"A> ") >= 2:
+                    process.stdin.write(b"A:/System/Bin/native-app.COM input\n")
+                    process.stdin.flush()
+                    phase = 3
+                if phase == 3 and b"CPM3X-TTY-INPUT-READY" in transcript:
+                    process.stdin.write(b"ab\x7fc\r")
+                    process.stdin.flush()
+                    phase = 4
+                if phase == 4 and b"CPM3X-TTY-EOF-READY" in transcript:
+                    process.stdin.write(b"\x04")
+                    process.stdin.flush()
+                    phase = 5
+                if phase == 5 and b"CPM3X-TTY-INT-READY" in transcript:
+                    process.stdin.write(b"\x03")
+                    process.stdin.flush()
+                    phase = 6
+                if phase == 6 and transcript.count(b"A> ") >= 3:
+                    process.stdin.write(b"A:/System/Bin/busybox.COM echo CPM3X-CCP-EXEC-PASS ! PWD ! DATE ! DATE 2100-03-01T01:02:03Z ! DATE ! COPY A:/System/Resources/Welcome.txt A:/Temp/boot-check.txt ! SET A:/Temp/boot-check.txt [STAMP] ! TYPE A:/Temp/boot-check.txt ! EXIT\n")
+                    process.stdin.flush()
+                    phase = 7
                 if b"CPM3X HALTED" in transcript or process.poll() is not None:
                     break
             if process.poll() is None:
@@ -86,9 +110,9 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-boot-") as temporary:
         log = iso.parent / f"boot-{mode}.log"
         log.write_bytes(transcript)
         for expected in (b"CPM3X own kernel x86_64", mode.upper().encode(), b"CPM3X LIBC PASS",
-                         b"CPM3X TASKS PASS", b"CPM3X VFS LIBC PASS", b"CPM3X POSIX NAMESPACE PASS", b"CPM3X POSIX APPEND PASS", b"CPM3X OPEN INODE PASS", b"CPM3X POSIX PIPES PASS", b"CPM3X POSIX RENAME PASS", b"CPM3X POSIX UID PASS", b"2100-03-01",
+                         b"CPM3X TASKS PASS", b"CPM3X VFS LIBC PASS", b"CPM3X POSIX NAMESPACE PASS", b"CPM3X POSIX APPEND PASS", b"CPM3X OPEN INODE PASS", b"CPM3X POSIX PIPES PASS", b"CPM3X POSIX RENAME PASS", b"CPM3X POSIX UID PASS", b"CPM3X BUSYBOX APPS PASS", b"CPM3X-SH-PASS", b"CPM3X cpm3x 0.1.0 native kernel x86_64 CPM3X", b"CPM3X EXECVE PASS", b"CPM3X SIGNALS TTY PASS", b"CPM3X PROCESS SIGNAL PASS", b"CPM3X SIGSUSPEND PASS", b"CPM3X TTY INPUT PASS", b"CPM3X-CCP-EXEC-PASS", b"2100-03-01",
                          (b"2100" if mode=="bios" else b"2040")+b"-03-01", b"A:/\r\n", b"CPM3X HALTED"):
             assert expected in transcript, (mode, expected, process.returncode, bytes(transcript[-8000:]))
         assert transcript.count(b"This kernel does not use Linux.") >= 2, bytes(transcript[-8000:])
         assert process.returncode in (33, -9), (mode, process.returncode, bytes(transcript[-8000:]))
-        print(f"PASS: {mode.upper()}, own kernel, newlib VFS descriptors/stdio, native stacks, ext4 write/read, RTC beyond 2038 and software clock 2100", flush=True)
+        print(f"PASS: {mode.upper()}, own kernel, native BusyBox/execve/signals/TTY, ext4, BIOS/UEFI ABI and time beyond 2038", flush=True)

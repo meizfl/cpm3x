@@ -286,12 +286,15 @@ pipes and console reads; it has no effect on regular-file transfers. Other
 unsupported open flags still fail explicitly.
 Newlib's generic link/unlink rename fallback is overridden by the VFS rename
 provider. Directory-relative *at calls, fchdir,
-readdir_r/scandir, finite poll timeouts, select, signals, fork/spawn/exec, general
+readdir_r/scandir, finite poll timeouts, select, fork/POSIX spawn, general
 descriptor inheritance and remaining libc process state remain unfinished. In particular,
 unlink on nonjournalled ext4 and recovery of foreign linked-orphan truncations
 remain unsupported. Descriptor-based ownership/mode changes and the remaining
-identity facilities listed above are unfinished. Console descriptors use board console callbacks,
-without POSIX terminal line discipline or termios.
+identity facilities listed above are unfinished. Console descriptors can attach a shared physical terminal with canonical editing,
+EOF, input/output CR/LF processing, echo and ISIG. Native newlib exposes
+tcgetattr/tcsetattr/tcflush/tcdrain and window-size ioctls. Raw VMIN 0/1 is
+supported; positive VTIME, VMIN >1, extended processing, flow control, PTYs,
+sessions and foreground process groups remain unfinished.
 
 The native kernel's boot probe exercises real target-newlib stdio, shared dup
 offsets, fcntl flags, sparse writes beyond 4 GiB, fstat metadata and truncation
@@ -301,9 +304,12 @@ ext4, followed by an independent e2fsck check of the image. QEMU BIOS and UEFI
 exercise the same ISO; other architectures currently have compile checks for
 the common descriptor code, not target-newlib execution coverage.
 
-BusyBox remains an acceptance test after the complete POSIX execution and
-filesystem contract is available. Running a Linux BusyBox on the host does not
-count as a CPM3X port.
+A separate native ELF BusyBox profile runs on the own kernel; see
+[BusyBox port](busybox.md). It does not imply full POSIX or a complete BusyBox.
+Native signals support masks, pending signals, handlers, ignore/default actions,
+kill permission checks and cooperative stop/continue. Delivery occurs at
+provider safe points, not by asynchronous CPU interruption. SA flags and
+terminal process groups remain unsupported.
 
 ## Append validation
 

@@ -34,5 +34,12 @@
     "source": "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
     "sha256": "b5babc084554ebdd142fe099d8b7c573ff161738bca913723d3e84f5c3df1c78",
     "license": "vendor/console-font/LICENSE"
+  },
+  {
+    "name": "busybox",
+    "version": "1.37.0",
+    "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+    "sha256": "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4",
+    "license": "vendor/busybox/LICENSE"
   }
 ]

@@ -115,6 +115,7 @@ typedef struct {
     int (*link)(void *,const char *existing,const char *new_name);
     /* Execute a native binary synchronously. No command shell or ISA VM. */
     int (*execute)(void *, const cpm_context *, const char *, int, const char *const *, int *);
+    int execute_with_namespace; /* explicit native loader capability */
 } cpm_platform;
 static inline void *cpm_filesystem(const cpm_platform *p)
 { return p->filesystem_opaque ? p->filesystem_opaque:p->opaque; }

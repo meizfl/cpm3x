@@ -6,6 +6,7 @@
  * Does not close its descriptors. Scheduler attachment below switches the
  * active context and newlib reent state at every cooperative task switch. */
 int cpm_newlib_bind(cpm_context *);
+cpm_context *cpm_newlib_context(void);
 struct cpm_scheduler;
 int cpm_newlib_attach_scheduler(struct cpm_scheduler *);
 #endif

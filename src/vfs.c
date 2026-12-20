@@ -1018,15 +1018,10 @@ static int v_allocation(void *opaque, cpm_allocation_request *request) {
 }
 static int v_execute(void *opaque, const cpm_context *c, const char *path,
                      int argc, const char *const *argv, int *code) {
+  struct cpm_vfs *v=c?c->vfs:NULL;
   (void)opaque;
-  (void)c;
-  (void)path;
-  (void)argc;
-  (void)argv;
-  (void)code;
-  /* Do not silently drop a VFS namespace in a child initialized by a host OS.
-   */
-  return CPM_UNSUPPORTED;
+  if (!v || !v->base.execute_with_namespace || !v->base.execute) return CPM_UNSUPPORTED;
+  return v->base.execute(v->base.opaque,c,path,argc,argv,code);
 }
 static int is_mount_root(struct cpm_vfs *v, const char *path) {
   mountpoint *m;

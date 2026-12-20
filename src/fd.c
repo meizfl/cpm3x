@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_fd.h"
+#include "cpm3x_tty.h"
 #include "cpm3x_posix.h"
 typedef struct {
   unsigned char *data;
@@ -34,6 +35,7 @@ struct cpm_fd_table {
   descriptor *entries;
   cpm_u32 mask;
   cpm_fd_runtime runtime;
+  cpm_tty *tty;
 };
 static void *allocate(cpm_context *c, size_t bytes) {
   return c->platform.allocate(c->platform.opaque, bytes);
@@ -103,6 +105,7 @@ int cpm_fd_initialize(cpm_context *c) {
   c->fds->entries = NULL;
   c->fds->mask = 0022;
   c->fds->runtime = (cpm_fd_runtime){0};
+  c->fds->tty = NULL;
   for (i = 0; i < 3; ++i) {
     descriptor *d = allocate(c, sizeof(*d));
     description *o = allocate(c, sizeof(*o));
@@ -520,8 +523,9 @@ int cpm_fd_poll(cpm_context *c, cpm_pollfd *items, size_t count, size_t *ready) 
     } else if (d->open->type == CPM_FD_CHARACTER) {
       int available = 0, r;
       if ((items[i].events & CPM_POLL_IN) && (d->open->access & CPM_FD_READ)) {
-        if (!c->platform.console_ready) return CPM_UNSUPPORTED;
-        r = c->platform.console_ready(c->platform.opaque, &available);
+        if(c->fds->tty)r=cpm_tty_ready(c->fds->tty,&available);
+        else { if (!c->platform.console_ready) return CPM_UNSUPPORTED;
+          r = c->platform.console_ready(c->platform.opaque, &available); }
         if (r) return r;
         if (available) events |= CPM_POLL_IN;
       }
@@ -589,6 +593,7 @@ static int transfer(cpm_context *c, int fd, void *data, size_t size,
     return CPM_IS_DIRECTORY;
   p = &c->platform;
   if (o->type == CPM_FD_CHARACTER) {
+    if(c->fds->tty)return writing?cpm_tty_write(c->fds->tty,data,size,done):cpm_tty_read(c->fds->tty,data,size,done,(o->access&CPM_FD_NONBLOCK)!=0);
     if (writing) {
       r = p->console_write ? p->console_write(p->opaque, data, size)
                            : CPM_UNSUPPORTED;
@@ -749,4 +754,15 @@ int cpm_fd_flush(cpm_context *c, int fd) {
   return c->platform.flush
              ? c->platform.flush(cpm_filesystem(&c->platform), d->open->file)
              : CPM_UNSUPPORTED;
+}
+
+int cpm_fd_set_tty(cpm_context *c,cpm_tty *tty) {
+  int r=cpm_fd_initialize(c);if(r)return r;c->fds->tty=tty;return CPM_OK;
+}
+int cpm_fd_get_tty(cpm_context *c,int fd,cpm_tty **out) {
+  descriptor *d=find(c,fd);
+  if(!d)return CPM_BAD_DESCRIPTOR;
+  if(!out)return CPM_INVALID;
+  if(d->open->type!=CPM_FD_CHARACTER || !c->fds->tty)return CPM_UNSUPPORTED;
+  *out=c->fds->tty;return CPM_OK;
 }

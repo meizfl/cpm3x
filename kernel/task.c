@@ -364,6 +364,20 @@ int cpm_scheduler_run(cpm_scheduler *s) {
     s->current = NULL;
   }
 }
+int cpm_thread_wait_signal(cpm_scheduler *s) { return s?io_wait(s,s):CPM_INVALID; }
+int cpm_thread_stop(cpm_scheduler *s) {
+  if(!s || !s->current)return CPM_INVALID;
+  s->current->state=CPM_THREAD_STOPPED;
+  return suspend(s);
+}
+int cpm_thread_continue(cpm_scheduler *s,cpm_thread *thread) {
+  cpm_thread *t;
+  if(!s || !thread)return CPM_INVALID;
+  for(t=s->threads;t && t!=thread;t=t->next) { }
+  if(!t)return CPM_NOT_FOUND;
+  if(t->state==CPM_THREAD_STOPPED)t->state=CPM_THREAD_READY;
+  return CPM_OK;
+}
 int cpm_thread_yield(cpm_scheduler *s) {
   if (!s || !s->current)
     return CPM_INVALID;

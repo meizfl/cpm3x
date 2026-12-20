@@ -18,10 +18,10 @@ set --
 for source in src/runtime.c src/time.c src/clock.c src/bdos.c src/bdos_ext.c src/search.c \
  src/commands.c src/session.c src/sha256.c src/fs.c src/console.c src/text.c src/submit.c \
  src/transaction.c src/pip.c src/editor.c src/redirect.c src/shell.c src/utilities.c src/hex.c \
- src/identity.c src/posix.c src/fd.c src/vfs.c src/namespace.c src/rsx.c src/ext4.c kernel/task.c kernel/console_fb.c ports/context.c ports/x86_64/context.S ports/x86_64/io.S \
- ports/newlib/syscalls.c boot/x86_64/kernel.c boot/x86_64/entry.S vendor/lwext4/src/*.c; do
+ src/tty.c src/identity.c src/posix.c src/fd.c src/vfs.c src/namespace.c src/rsx.c src/ext4.c kernel/task.c kernel/console_fb.c ports/context.c ports/x86_64/context.S ports/x86_64/io.S \
+ ports/newlib/syscalls.c ports/newlib/program.c ports/newlib/terminal.c ports/newlib/system.c ports/x86_64/image.c boot/x86_64/kernel.c boot/x86_64/entry.S vendor/newlib/newlib/libc/posix/fnmatch.c vendor/newlib/newlib/libc/posix/collate.c vendor/newlib/newlib/libc/posix/collcmp.c vendor/lwext4/src/*.c; do
     object="$output/kernel/$(printf '%s' "$source" | tr '/.' '__').o"
-    "$compiler" -std=c99 -O2 -ffunction-sections -fdata-sections -fno-unwind-tables \
+    "$compiler" -D_GNU_SOURCE=1 -std=c99 -O2 -ffunction-sections -fdata-sections -fno-unwind-tables \
       -fno-asynchronous-unwind-tables -fno-pic -isystem "$output/sysroot/x86_64-elf/include" \
       -Iinclude -Ivendor/lwext4/include -DCONFIG_USE_DEFAULT_CFG=1 -DCONFIG_HAVE_OWN_OFLAGS=1 \
       -DCONFIG_DEBUG_PRINTF=0 -DCONFIG_DEBUG_ASSERT=0 -c "$source" -o "$object"

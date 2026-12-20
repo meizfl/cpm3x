@@ -11,10 +11,12 @@
 #include "cpm3x_posix.h"
 #include "cpm3x_task.h"
 #include "cpm3x_identity.h"
+#include "cpm3x_program.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <reent.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -23,6 +25,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define MISSING_SYSCALL_NAMES 1
 #include <_syslist.h>
@@ -112,6 +115,7 @@ static int failure(int status) {
   }
   return -1;
 }
+cpm_context *cpm_newlib_context(void) { return files; }
 int cpm_newlib_bind(cpm_context *context) {
   int r = context ? cpm_posix_initialize(context) : CPM_OK;
   if (!r)
@@ -216,7 +220,10 @@ ssize_t _write(int fd, const void *data, size_t size) {
   if (size > (size_t)PTRDIFF_MAX)
     return failure(CPM_RANGE);
   if (files) {
+    cpm_program_dispatch();
     r = cpm_fd_write(files, fd, data, size, &done);
+    if(r==CPM_BROKEN_PIPE)(void)cpm_program_kill(cpm_program_pid(),SIGPIPE);
+    cpm_program_dispatch();
     return done ? (ssize_t)done : r ? failure(r) : 0;
   }
   if (fd != 1 && fd != 2) {
@@ -238,7 +245,9 @@ ssize_t _read(int fd, void *data, size_t size) {
   if (size > (size_t)PTRDIFF_MAX)
     return failure(CPM_RANGE);
   if (files) {
+    cpm_program_dispatch();
     r = cpm_fd_read(files, fd, data, size, &done);
+    cpm_program_dispatch();
     return done ? (ssize_t)done : r ? failure(r) : 0;
   }
   if (fd != 0) {
@@ -395,6 +404,7 @@ int poll(struct pollfd *items, nfds_t count, int timeout) {
       ((events & CPM_POLL_HUP) ? POLLHUP : 0) | ((events & CPM_POLL_INVALID) ? POLLNVAL : 0));
   }
   free(native);
+  cpm_program_dispatch();
   return r ? failure(r) : (int)ready;
 }
 int dup(int fd) {
@@ -799,29 +809,21 @@ int lchown(const char *path, uid_t uid, gid_t gid) {
   int r = cpm_posix_chown(files, path, (cpm_u32)uid, (cpm_u32)gid, 0);
   return r ? failure(r) : 0;
 }
-int _getpid(void) { return 1; }
+int _getpid(void) { return cpm_program_pid(); }
 int _kill(int pid, int signal) {
-  (void)pid;
-  (void)signal;
-  set_error(ENOSYS);
-  return -1;
+  int r=cpm_program_kill(pid,signal);
+  if(r==CPM_NOT_FOUND){set_error(ESRCH);return -1;}
+  return r?failure(r):0;
 }
 int _fork(void) {
   set_error(ENOSYS);
   return -1;
 }
 int _execve(const char *path, char *const argv[], char *const env[]) {
-  (void)path;
-  (void)argv;
-  (void)env;
-  set_error(ENOSYS);
-  return -1;
+  int r=cpm_program_exec(path,argv,env);
+  return failure(r);
 }
-int _wait(int *status) {
-  (void)status;
-  set_error(ECHILD);
-  return -1;
-}
+int _wait(int *status) { return waitpid(-1,status,0); }
 clock_t _times(struct tms *times) {
   (void)times;
   set_error(ENOSYS);
@@ -849,7 +851,7 @@ int _gettimeofday(struct timeval *tv, void *zone) {
   return 0;
 }
 void _exit(int status) {
-  (void)status;
+  (void)cpm_program_try_exit(status);
   cpm_pc_halt();
   for (;;) {
   }

@@ -191,7 +191,7 @@ int sigpending (sigset_t *);
 int sigsuspend (const sigset_t *);
 int sigwait (const sigset_t *, int *);
 
-#if !defined(__CYGWIN__) && !defined(__rtems__)
+#if !defined(__CYGWIN__) && !defined(__rtems__) && !defined(__CPM3X__)
 /* These depend upon the type of sigset_t, which right now 
    is always a long.. They're in the POSIX namespace, but
    are not ANSI. */
