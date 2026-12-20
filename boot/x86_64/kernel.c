@@ -424,7 +424,7 @@ static int file_test(cpm_context *context) {
   errno = 0;
   if (read(-1, text, 1) != -1 || errno != EBADF) r = CPM_CORRUPT;
   errno = 0;
-  if (!r && (open(path, O_WRONLY | O_APPEND) != -1 || errno != ENOSYS)) r = CPM_CORRUPT;
+  if (!r && (open(path, O_WRONLY | O_NONBLOCK) != -1 || errno != ENOSYS)) r = CPM_CORRUPT;
   if (write(fd, "abcdef", 6) != 6 || lseek(fd, 0, SEEK_SET) != 0)
     r = CPM_IO;
   if (!r) {
@@ -463,6 +463,27 @@ static int file_test(cpm_context *context) {
                shifted.tv_sec - before.tv_sec > 86402)) r = CPM_CORRUPT;
   }
   if (!r) r = cpm_remove(context, "A:/Temp/LibcProbe.tmp");
+  return r;
+}
+static int append_test(cpm_context *context) {
+  const char *path="/tmp/AppendProbe.tmp";int a=-1,b=-1,alias=-1,r=CPM_OK;
+  char text[4];
+  a=open(path,O_CREAT|O_EXCL|O_RDWR|O_APPEND,0600);
+  if(a<0) return CPM_IO;
+  b=open(path,O_WRONLY|O_APPEND);
+  if(b<0 || write(a,"a",1)!=1 || lseek(b,0,SEEK_SET)!=0 || write(b,"b",1)!=1) r=CPM_IO;
+  if(!r) {
+    alias=dup(a);
+    if(alias<0 || !(fcntl(a,F_GETFL)&O_APPEND) || fcntl(alias,F_SETFL,0) ||
+       (fcntl(a,F_GETFL)&O_APPEND) || lseek(a,0,SEEK_SET)!=0 || write(alias,"Z",1)!=1 ||
+       !(fcntl(b,F_GETFL)&O_APPEND) || fcntl(a,F_SETFL,O_APPEND) ||
+       write(a,"c",1)!=1 || write(b,"d",1)!=1 || lseek(a,0,SEEK_SET)!=0 ||
+       read(a,text,sizeof(text))!=4 || memcmp(text,"Zbcd",4)) r=CPM_CORRUPT;
+  }
+  if(alias>=0 && close(alias)) r=CPM_IO;
+  if(b>=0 && close(b)) r=CPM_IO;
+  if(close(a)) r=CPM_IO;
+  if(!r) r=cpm_remove(context,"A:/Temp/AppendProbe.tmp");
   return r;
 }
 static int namespace_error(const char *operation) {
@@ -617,6 +638,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = file_test(&context);
   if (!r)
     puts("CPM3X VFS LIBC PASS: descriptors, dup, 64-bit seek and stdio on ext4");
+  if (!r)
+    r = append_test(&context);
+  if (!r)
+    puts("CPM3X POSIX APPEND PASS: independent opens, dup and fcntl status flags");
   if (!r)
     r = namespace_test(&context);
   if (!r)

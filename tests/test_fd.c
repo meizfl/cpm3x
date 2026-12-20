@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #define _XOPEN_SOURCE 700
+#include "append_cases.h"
 #include "check.h"
 #include "cpm3x_host.h"
 #include "cpm3x_vfs.h"
@@ -30,6 +31,7 @@ int main(void) {
   CHECK(cpm_fd_initialize(&c) == CPM_INVALID);
   CHECK(cpm_vfs_enable(&c) == CPM_OK);
   fd_cases(&c);
+  append_cases(&c);
   CHECK(cpm_fd_initialize(&c) == CPM_OK);
   CHECK(cpm_vfs_symlink(&c, "absent", "A:/dangling") == CPM_OK);
   CHECK(cpm_fd_open(&c, "A:/dangling",

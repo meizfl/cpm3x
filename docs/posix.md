@@ -22,7 +22,11 @@ future image-replacement implementation; there is no native exec loader yet.
 
 Implemented operations include exclusive creation, creation permissions with
 umask, truncation, read/write, signed seeks relative to start/current/end,
-flush, inode status and descriptor duplication. A zero-byte transfer still
+flush, inode status and descriptor duplication. O_APPEND selects the current
+end at every write and updates the shared file offset after the transfer.
+F_GETFL/F_SETFL query and change append state on the open description, so dup
+aliases observe the change while separate opens retain their own flags.
+Access mode remains unchanged by F_SETFL. A zero-byte transfer still
 checks the descriptor and access mode. Failed `dup2` allocation preserves the
 old destination. Context destruction closes descriptors before destroying VFS.
 File status comes from the open inode, with real size, inode/device identity,
@@ -41,7 +45,7 @@ ABI fingerprint and rebuilds target-newlib when its ABI headers change.
 
 The native PC kernel binds its initial context using `cpm_newlib_bind()`.
 Actual newlib `open`, read/write, close, lseek, fstat, isatty, dup/dup2,
-ftruncate, fsync, umask and the F_GETFD/F_SETFD/F_DUPFD fcntl operations use the
+ftruncate, fsync, umask and F_GETFD/F_SETFD/F_DUPFD/F_GETFL/F_SETFL use the
 shared descriptor layer. Path stat/lstat, mkdir/rmdir, chmod, chdir/getcwd, symlink,
 readlink and regular-file hard links use the POSIX pathname layer. The native
 `cpm_fd_open()` interface remains available with native paths.
@@ -107,7 +111,7 @@ returns EBUSY rather than freeing an inode still used by a directory stream.
 
 ## Remaining work
 
-O_APPEND, nonblocking I/O and other unsupported open flags still fail explicitly.
+Nonblocking I/O and other unsupported open flags still fail explicitly.
 Newlib's generic link/unlink rename fallback is overridden: until replacing
 rename is implemented, it fails with ENOSYS without creating a second name.
 POSIX unlink lifetime, replacing rename, directory-relative *at calls, fchdir,
@@ -130,3 +134,19 @@ the common descriptor code, not target-newlib execution coverage.
 BusyBox remains an acceptance test after the complete POSIX execution and
 filesystem contract is available. Running a Linux BusyBox on the host does not
 count as a CPM3X port.
+
+## Append validation
+
+Hosted appends use a single OS write on an O_APPEND descriptor; independent
+processes can append concurrently. A separate hosted test uses the host OS's
+fork/pipe solely as an oracle and verifies all 600 records from three writers.
+It does not exercise or claim CPM3X process or pipe syscalls.
+
+Native ext4 appends refresh the shared inode size and write under the current
+serialized/cooperative filesystem contract. Preemptive or SMP operation will
+require the filesystem serialization already listed as a prerequisite; it is
+not enabled in this kernel. Common tests cover independent opens, read access
+on O_RDWR/O_APPEND, dup flag sharing, F_SETFL access-mode preservation,
+zero-length transfers and read-only drive enforcement. The native boot probe
+runs open(O_APPEND), shared flags through fcntl, readback and independent opens
+against the actual ext4 volume through target-newlib.

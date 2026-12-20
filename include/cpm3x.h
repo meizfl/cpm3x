@@ -33,7 +33,7 @@ enum { CPM_OK, CPM_END, CPM_INVALID, CPM_NOMEM, CPM_IO, CPM_UNSUPPORTED,
        CPM_RANGE, CPM_NOT_FOUND, CPM_EXISTS, CPM_READ_ONLY, CPM_ACCESS, CPM_BUSY,
        CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY,
        CPM_BAD_DESCRIPTOR, CPM_IS_DIRECTORY, CPM_NOT_SEEKABLE, CPM_NOT_EMPTY, CPM_NAME_TOO_LONG };
-enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8 };
+enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8, CPM_APPEND=16 };
 enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8, CPM_INFO_SYMLINK=16 };
 typedef struct { cpm_offset size; unsigned flags; } cpm_file_info;
 /* Native inode metadata. mode uses UNIX file-type/permission bits; blocks
@@ -66,6 +66,10 @@ typedef struct {
     int (*open)(void *, const char *, unsigned, void **);
     int (*read)(void *, void *, void *, size_t, size_t *);
     int (*write)(void *, void *, const void *, size_t, size_t *);
+    /* append is atomic with respect to other opens in this backend. Returns
+     * the position after the bytes actually written, including partial I/O. */
+    int (*append)(void *,void *,const void *,size_t,size_t *,cpm_offset *);
+    int (*file_flags)(void *,void *,unsigned *flags,int set); /* CPM_APPEND only */
     int (*seek)(void *, void *, cpm_offset);
     int (*size)(void *, void *, cpm_offset *);
     int (*file_status)(void *, void *, cpm_file_status *);

@@ -548,6 +548,7 @@ static int v_open(void *opaque, const char *path, unsigned mode, void **out) {
                   &r, NULL);
   if (!result && (!r.backend->open || !r.backend->close))
     result = CPM_UNSUPPORTED;
+  if(!result && (mode&CPM_APPEND) && (!r.backend->append || !r.backend->file_flags)) result=CPM_UNSUPPORTED;
   if (!result && (mode & CPM_WRITE) && r.readonly)
     result = CPM_READ_ONLY;
   if (!result && (mode & CPM_WRITE) && !internal_metadata(canonical)) {
@@ -598,9 +599,32 @@ static int v_write(void *opaque, void *file, const void *data, size_t size,
     free_route(&r);
   if (result)
     return result;
+  if(h->mode&CPM_APPEND) {
+    cpm_offset after;
+    return h->backend->append?h->backend->append(cpm_filesystem(h->backend),h->native,data,size,done,&after):CPM_UNSUPPORTED;
+  }
   return h->backend->write ? h->backend->write(cpm_filesystem(h->backend),
                                                h->native, data, size, done)
                            : CPM_UNSUPPORTED;
+}
+static int v_append(void *opaque,void *file,const void *data,size_t size,size_t *done,cpm_offset *after) {
+  struct cpm_vfs *v=opaque;handle *h=valid(v,file,0);route r={0};int result;
+  if(!h || !done || !after || (size && !data)) return CPM_INVALID;
+  *done=0;
+  if(!(h->mode&CPM_WRITE) || !(h->mode&CPM_APPEND)) return CPM_ACCESS;
+  result=route_path(v,h->path,&r);
+  if(!result && r.readonly) result=CPM_READ_ONLY;
+  if(r.vfs) free_route(&r);
+  if(result) return result;
+  return h->backend->append?h->backend->append(cpm_filesystem(h->backend),h->native,data,size,done,after):CPM_UNSUPPORTED;
+}
+static int v_file_flags(void *opaque,void *file,unsigned *flags,int set) {
+  handle *h=valid(opaque,file,0);int r;
+  if(!h || !flags) return CPM_INVALID;
+  if(set && (*flags&CPM_APPEND) && !h->backend->append) return CPM_UNSUPPORTED;
+  r=h->backend->file_flags?h->backend->file_flags(cpm_filesystem(h->backend),h->native,flags,set):CPM_UNSUPPORTED;
+  if(!r && set) h->mode=(h->mode&~(unsigned)CPM_APPEND)|(*flags&CPM_APPEND);
+  return r;
 }
 static int v_seek(void *opaque, void *file, cpm_offset position) {
   handle *h = valid(opaque, file, 0);
@@ -1347,6 +1371,8 @@ int cpm_vfs_enable(cpm_context *c) {
   p->open = v_open;
   p->read = v_read;
   p->write = v_write;
+  p->append = v_append;
+  p->file_flags = v_file_flags;
   p->seek = v_seek;
   p->size = v_size;
   p->file_status = v_file_status;

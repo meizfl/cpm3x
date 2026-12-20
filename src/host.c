@@ -171,13 +171,18 @@ static int h_open(void *o,const char *path,unsigned mode,void **result)
     FILE *f;
     const char *fm;
     (void)o; *result=NULL;
-    if(!(mode&(CPM_READ|CPM_WRITE)) || (mode&~15U) ||
+    if(!(mode&(CPM_READ|CPM_WRITE)) || (mode&~31U) ||
        ((mode&(CPM_CREATE|CPM_TRUNCATE)) && !(mode&CPM_WRITE))) return CPM_INVALID;
     flags=(mode&CPM_WRITE) ? ((mode&CPM_READ) ? O_RDWR:O_WRONLY):O_RDONLY;
+    if(mode&CPM_APPEND) flags|=O_APPEND;
+#ifdef O_CLOEXEC
+    flags|=O_CLOEXEC;
+#endif
     if(mode&CPM_CREATE) flags|=O_CREAT;
     if((mode&CPM_CREATE) && !(mode&CPM_TRUNCATE)) flags|=O_EXCL;
     if(mode&CPM_TRUNCATE) flags|=O_TRUNC;
 #ifdef _WIN32
+    if(mode&CPM_APPEND) return CPM_UNSUPPORTED;
     flags|=_O_BINARY;
 #endif
     fd=host_open(path,flags,0666);
@@ -223,6 +228,43 @@ static int h_size(void *o,void *f,cpm_offset *out)
     if(n<0) return CPM_RANGE;
     out->lo=(cpm_u32)(n%4294967296LL); out->hi=(cpm_u32)(n/4294967296LL);
     return CPM_OK;
+}
+static int h_file_flags(void *opaque,void *file,unsigned *flags,int set)
+{
+#ifdef _WIN32
+    (void)opaque;(void)file;(void)flags;(void)set;return CPM_UNSUPPORTED;
+#else
+    int fd=host_fileno(file),native;(void)opaque;
+    native=fcntl(fd,F_GETFL);if(native<0) return host_error(errno);
+    if(set) {
+        if(*flags&~(unsigned)CPM_APPEND) return CPM_INVALID;
+        native=(*flags&CPM_APPEND)?native|O_APPEND:native&~O_APPEND;
+        return fcntl(fd,F_SETFL,native)<0?host_error(errno):CPM_OK;
+    }
+    *flags=(native&O_APPEND)?CPM_APPEND:0U;return CPM_OK;
+#endif
+}
+static int h_append(void *opaque,void *file,const void *data,size_t size,size_t *done,cpm_offset *after)
+{
+#ifdef _WIN32
+    (void)opaque;(void)file;(void)data;(void)size;(void)after;*done=0;return CPM_UNSUPPORTED;
+#else
+    int fd=host_fileno(file),r;ssize_t n;off_t position;struct stat st;
+    (void)opaque;*done=0;
+    if(size>(size_t)PTRDIFF_MAX) return CPM_RANGE;
+    if(fstat(fd,&st)) return host_error(errno);
+    if(!S_ISREG(st.st_mode)) return CPM_UNSUPPORTED;
+    r=fcntl(fd,F_GETFL);if(r<0) return host_error(errno);
+    if(!(r&O_APPEND)) return CPM_INVALID;
+    if(host_fseeko(file,0,SEEK_CUR)) return host_error(errno);
+    do { n=write(fd,data,size); } while(n<0 && errno==EINTR);
+    if(n<0) return host_error(errno);
+    *done=(size_t)n;
+    position=lseek(fd,0,SEEK_CUR);
+    if(position<0) return host_error(errno);
+    after->hi=(cpm_u32)((uint64_t)position>>32);after->lo=(cpm_u32)position;
+    return host_fseeko(file,position,SEEK_SET)?host_error(errno):CPM_OK;
+#endif
 }
 static int h_close(void *o,void *f) { (void)o; return fclose((FILE *)f)==0 ? CPM_OK:CPM_IO; }
 static int h_truncate(void *o,void *file,cpm_offset size)
@@ -711,7 +753,7 @@ void cpm_host_platform(cpm_platform *p)
     memset(p,0,sizeof(*p));
     p->allocate=h_alloc; p->resize=h_resize; p->release=h_free;
     p->console_read=h_input; p->console_write=h_output;
-    p->open=h_open; p->read=h_read; p->write=h_write; p->seek=h_seek;
+    p->open=h_open; p->read=h_read; p->write=h_write; p->append=h_append; p->file_flags=h_file_flags; p->seek=h_seek;
     p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->rename=h_rename;
     p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;

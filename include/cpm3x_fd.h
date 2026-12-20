@@ -15,7 +15,8 @@ enum {
   CPM_FD_CLOEXEC = 32,
   /* Path-view flags are consumed by cpm_posix_open, not native fd_open. */
   CPM_FD_DIRECTORY = 64,
-  CPM_FD_NOFOLLOW = 128
+  CPM_FD_NOFOLLOW = 128,
+  CPM_FD_APPEND = 256
 };
 enum { CPM_FD_SEEK_SET, CPM_FD_SEEK_CURRENT, CPM_FD_SEEK_END };
 enum { CPM_FD_REGULAR, CPM_FD_CHARACTER, CPM_FD_DIRECTORY_TYPE };
@@ -37,6 +38,7 @@ int cpm_fd_creation_mode(cpm_context *, cpm_u32, cpm_u32 *);
 int cpm_fd_umask(cpm_context *, cpm_u32 mask, cpm_u32 *previous);
 int cpm_fd_dup(cpm_context *, int fd, int minimum, int cloexec, int *out);
 int cpm_fd_dup2(cpm_context *, int fd, int destination);
+int cpm_fd_status_flags(cpm_context *, int, unsigned *, int set);
 int cpm_fd_flags(cpm_context *, int fd, unsigned *flags, int set);
 int cpm_fd_close_exec(cpm_context *);
 int cpm_fd_read(cpm_context *, int fd, void *, size_t, size_t *done);

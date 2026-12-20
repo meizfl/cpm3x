@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "fd_cases.h"
+#include "append_cases.h"
 #include "posix_cases.h"
 
 typedef struct { cpm_platform host; void *file; cpm_offset bytes; } image_device;
@@ -86,6 +87,7 @@ int main(int argc,char **argv)
     CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
     if(!read_only) {
         fd_cases(&c);
+        append_cases(&c);
         posix_cases(&c);
         {
             cpm_context other;void *directory;

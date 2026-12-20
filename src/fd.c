@@ -110,7 +110,8 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
   int r, number, created = 0;
   if (!c || !c->fds || !c->vfs || !path || !*path || !out ||
       (creation_mode & ~UINT32_C(0777)) ||
-      !(flags & (CPM_FD_READ | CPM_FD_WRITE)) || (flags & ~63U) ||
+      !(flags & (CPM_FD_READ | CPM_FD_WRITE)) ||
+      (flags & ~(63U | CPM_FD_APPEND)) ||
       ((flags & CPM_FD_TRUNCATE) && !(flags & CPM_FD_WRITE)) ||
       ((flags & CPM_FD_EXCLUSIVE) && !(flags & CPM_FD_CREATE)))
     return CPM_INVALID;
@@ -127,12 +128,17 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
     cpm_free(c, o);
     return CPM_NOMEM;
   }
-  *o = (description){
-      NULL, 1, {0, 0}, flags & (CPM_FD_READ | CPM_FD_WRITE), CPM_FD_REGULAR};
+  *o = (description){NULL,
+                     1,
+                     {0, 0},
+                     flags & (CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND),
+                     CPM_FD_REGULAR};
   if (flags & CPM_FD_READ)
     mode |= CPM_READ;
   if (flags & CPM_FD_WRITE)
     mode |= CPM_WRITE;
+  if (flags & CPM_FD_APPEND)
+    mode |= CPM_APPEND;
   r = (flags & CPM_FD_EXCLUSIVE) && c->platform.link_info
           ? c->platform.link_info(cpm_filesystem(&c->platform), path, &info)
           : c->platform.info(cpm_filesystem(&c->platform), path, &info);
@@ -192,7 +198,11 @@ int cpm_fd_adopt_directory(cpm_context *c, cpm_posix_directory *stream,
     cpm_free(c, o);
     return CPM_NOMEM;
   }
-  *o = (description){stream, 1, {0, 0}, CPM_FD_READ, CPM_FD_DIRECTORY_TYPE};
+  *o = (description){stream,
+                     1,
+                     {0, 0},
+                     CPM_FD_READ | (flags & CPM_FD_APPEND),
+                     CPM_FD_DIRECTORY_TYPE};
   *d = (descriptor){NULL, o, number, flags & CPM_FD_CLOEXEC};
   insert(c, d);
   *out = number;
@@ -276,6 +286,35 @@ int cpm_fd_dup2(cpm_context *c, int fd, int destination) {
   insert(c, d);
   return CPM_OK;
 }
+int cpm_fd_status_flags(cpm_context *c, int fd, unsigned *flags, int set) {
+  descriptor *d = find(c, fd);
+  description *o;
+  unsigned native;
+  int r = CPM_OK;
+  if (!d)
+    return CPM_BAD_DESCRIPTOR;
+  if (!flags)
+    return CPM_INVALID;
+  o = d->open;
+  if (!set) {
+    *flags = o->access;
+    return CPM_OK;
+  }
+  if (*flags & ~(unsigned)(CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND))
+    return CPM_INVALID;
+  if ((*flags & CPM_FD_APPEND) == (o->access & CPM_FD_APPEND))
+    return CPM_OK;
+  native = (*flags & CPM_FD_APPEND) ? CPM_APPEND : 0U;
+  if (o->type == CPM_FD_REGULAR)
+    r = c->platform.file_flags
+            ? c->platform.file_flags(cpm_filesystem(&c->platform), o->file,
+                                     &native, 1)
+            : CPM_UNSUPPORTED;
+  if (!r)
+    o->access =
+        (o->access & ~(unsigned)CPM_FD_APPEND) | (*flags & CPM_FD_APPEND);
+  return r;
+}
 int cpm_fd_flags(cpm_context *c, int fd, unsigned *flags, int set) {
   descriptor *d = find(c, fd);
   if (!d)
@@ -354,6 +393,22 @@ static int transfer(cpm_context *c, int fd, void *data, size_t size,
         *done = 1;
       if (r == CPM_END)
         r = CPM_OK;
+    }
+    return r;
+  }
+  if (writing && (o->access & CPM_FD_APPEND)) {
+    cpm_offset after = o->position;
+    if (!p->append)
+      return CPM_UNSUPPORTED;
+    r = p->append(cpm_filesystem(p), o->file, data, size, done, &after);
+    if (*done > size) {
+      *done = 0;
+      return CPM_IO;
+    }
+    if (!r || *done) {
+      if (after.hi > INT32_MAX)
+        return CPM_RANGE;
+      o->position = after;
     }
     return r;
   }

@@ -60,3 +60,8 @@ stat/lstat, mkdir/chmod, opendir/readdir/dirfd и динамический diren
 Проверяется в собственном ядре QEMU, включая виртуальное имя тома 400 байт.
 Замена rename, время жизни unlink/open, inode-anchored cwd, UID/GID checks и
 процессный ABI всё ещё обязательны до приёмки BusyBox; полный POSIX не объявлен.
+
+O_APPEND и F_GETFL/F_SETFL: флаг общий для dup aliases, отдельный для open;
+дописыванию не мешает lseek. Hosted использует атомарный O_APPEND write ОС,
+тест трёх писателей проверяет 600 записей. Самостоятельное ядро проверяет эти
+вызовы через newlib/ext4 в текущем serialized/cooperative режиме.

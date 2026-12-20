@@ -256,7 +256,7 @@ int _open(const char *path, int flags, ...) {
   if (!files)
     return failure(CPM_UNSUPPORTED);
   if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC | O_NOCTTY |
-                O_NOFOLLOW | O_DIRECTORY))
+                O_NOFOLLOW | O_DIRECTORY | O_APPEND))
     return failure(CPM_UNSUPPORTED);
   switch (flags & O_ACCMODE) {
   case O_RDONLY:
@@ -289,6 +289,8 @@ int _open(const char *path, int flags, ...) {
     native |= CPM_FD_NOFOLLOW;
   if (flags & O_DIRECTORY)
     native |= CPM_FD_DIRECTORY;
+  if (flags & O_APPEND)
+    native |= CPM_FD_APPEND;
   r = cpm_posix_open(files, path, native, (cpm_u32)mode, &fd);
   return r ? failure(r) : fd;
 }
@@ -323,15 +325,32 @@ int _fcntl(int fd, int command, ...) {
   unsigned flags;
   int r, argument, out;
   va_list ap;
+  if (command == F_GETFL) {
+    r = cpm_fd_status_flags(files, fd, &flags, 0);
+    if (r)
+      return failure(r);
+    out = (flags & (CPM_FD_READ | CPM_FD_WRITE)) == (CPM_FD_READ | CPM_FD_WRITE)
+              ? O_RDWR
+          : (flags & CPM_FD_WRITE) ? O_WRONLY
+                                   : O_RDONLY;
+    return out | ((flags & CPM_FD_APPEND) ? O_APPEND : 0);
+  }
   if (command == F_GETFD) {
     r = cpm_fd_flags(files, fd, &flags, 0);
     return r ? failure(r) : flags & CPM_FD_CLOEXEC ? FD_CLOEXEC : 0;
   }
-  if (command != F_SETFD && command != F_DUPFD)
+  if (command != F_SETFD && command != F_DUPFD && command != F_SETFL)
     return failure(CPM_UNSUPPORTED);
   va_start(ap, command);
   argument = va_arg(ap, int);
   va_end(ap);
+  if (command == F_SETFL) {
+    if (argument & ~(O_ACCMODE | O_APPEND))
+      return failure(CPM_UNSUPPORTED);
+    flags = (argument & O_APPEND) ? CPM_FD_APPEND : 0U;
+    r = cpm_fd_status_flags(files, fd, &flags, 1);
+    return r ? failure(r) : 0;
+  }
   if (command == F_DUPFD) {
     r = cpm_fd_dup(files, fd, argument, 0, &out);
     return r ? failure(r) : out;

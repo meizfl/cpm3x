@@ -281,7 +281,7 @@ static int e_open(void *o, const char *path, unsigned mode, void **out) {
   cpm_file_info info;
   int existed, flags, r;
   *out = NULL;
-  if (!(mode & (CPM_READ | CPM_WRITE)) || (mode & ~15U) ||
+  if (!(mode & (CPM_READ | CPM_WRITE)) || (mode & ~31U) ||
       ((mode & (CPM_CREATE | CPM_TRUNCATE)) && !(mode & CPM_WRITE)))
     return CPM_INVALID;
   if (fs->read_only && (mode & CPM_WRITE))
@@ -306,6 +306,8 @@ static int e_open(void *o, const char *path, unsigned mode, void **out) {
   }
   flags =
       (mode & CPM_WRITE) ? ((mode & CPM_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+  if (mode & CPM_APPEND)
+    flags |= O_APPEND;
   if (mode & CPM_CREATE)
     flags |= O_CREAT;
   if (mode & CPM_TRUNCATE)
@@ -352,7 +354,7 @@ static int e_read(void *o, void *file, void *data, size_t n, size_t *done) {
   h->position += *done;
   return status(r);
 }
-static int e_write(void *o, void *file, const void *data, size_t n,
+static int e_write_at(void *o, void *file, const void *data, size_t n,
                    size_t *done) {
   file_handle *h = file;
   int r = EOK;
@@ -375,6 +377,30 @@ static int e_write(void *o, void *file, const void *data, size_t n,
   if (*done)
     h->dirty = 1;
   return status(r);
+}
+static int e_append(void *o,void *file,const void *data,size_t size,size_t *done,cpm_offset *after) {
+  file_handle *h=file;int r;
+  *done=0;
+  if(!(h->mode&CPM_WRITE) || !(h->mode&CPM_APPEND)) return CPM_ACCESS;
+  if(!size) { *after=narrow(h->position);return CPM_OK; }
+  /* The current native FS contract is serialized/cooperative. No yield or
+   * external block writer may interleave refresh and write. */
+  r=status(ext4_file_refresh(&h->file));if(r) return r;
+  h->position=ext4_fsize(&h->file);
+  r=e_write_at(o,file,data,size,done);*after=narrow(h->position);return r;
+}
+static int e_write(void *o,void *file,const void *data,size_t size,size_t *done) {
+  file_handle *h=file;cpm_offset after;
+  return (h->mode&CPM_APPEND)?e_append(o,file,data,size,done,&after):e_write_at(o,file,data,size,done);
+}
+static int e_file_flags(void *o,void *file,unsigned *flags,int set) {
+  file_handle *h=file;(void)o;
+  if(set) {
+    if(*flags&~(unsigned)CPM_APPEND) return CPM_INVALID;
+    h->mode=(h->mode&~(unsigned)CPM_APPEND)|*flags;
+    h->file.flags=(h->file.flags&~(uint32_t)O_APPEND)|((*flags&CPM_APPEND)?(uint32_t)O_APPEND:0);
+  } else *flags=h->mode&CPM_APPEND;
+  return CPM_OK;
 }
 static int e_seek(void *o, void *file, cpm_offset position) {
   file_handle *h = file;
@@ -820,6 +846,8 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->open = e_open;
   p->read = e_read;
   p->write = e_write;
+  p->append = e_append;
+  p->file_flags = e_file_flags;
   p->seek = e_seek;
   p->size = e_size;
   p->file_status = e_file_status;
