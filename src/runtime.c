@@ -84,6 +84,7 @@ cpm_offset cpm_offset_records(cpm_u32 n)
 int cpm_init(cpm_context *c, const cpm_platform *p)
 {
     if(!c || !p || !p->allocate || !p->resize || !p->release) return CPM_INVALID;
+    c->identity=(cpm_identity){0};
     cpm_vfs_unwrap(p,&c->platform); c->vfs=NULL; c->fds=NULL; c->posix=NULL; c->mounts=NULL; c->current_drive=NULL; c->user_area=NULL; c->program_status=0;
     c->clock_delta.days=0; c->clock_delta.seconds=0; c->bdos_search=NULL; c->session=NULL; c->rsx=NULL;c->rsx_active=0;
     return CPM_OK;
@@ -104,6 +105,7 @@ void cpm_destroy(cpm_context *c)
     }
     cpm_free(c,c->current_drive); cpm_free(c,c->user_area);
     c->mounts=NULL; c->current_drive=NULL; c->user_area=NULL;
+    cpm_free(c,c->identity.groups); c->identity=(cpm_identity){0};
 }
 int cpm_select_drive(cpm_context *c, const char *drive)
 {
@@ -337,6 +339,7 @@ const char *cpm_error_string(int s)
     case CPM_AGAIN:return "operation would block";
     case CPM_BROKEN_PIPE:return "broken pipe";
     case CPM_INTERRUPTED:return "interrupted operation";
+    case CPM_PERMISSION:return "operation not permitted";
     case CPM_NOT_EMPTY:return "directory not empty";
     case CPM_NOT_DIRECTORY:return "not a directory";
     case CPM_DEADLOCK:return "deadlock detected";

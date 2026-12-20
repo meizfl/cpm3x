@@ -26,6 +26,7 @@ int cpm_vfs_mount_check(cpm_context *, const char *);
 int cpm_vfs_clone(cpm_context *parent, cpm_context *child);
 void cpm_vfs_unwrap(const cpm_platform *, cpm_platform *);
 int cpm_vfs_rmdir(cpm_context *, const char *);
+int cpm_vfs_pin_directory(cpm_context *, const char *, void **);
 int cpm_vfs_unlink(cpm_context *, const char *);
 int cpm_vfs_remove(cpm_context *, const char *);
 int cpm_vfs_rename(cpm_context *, const char *, const char *);

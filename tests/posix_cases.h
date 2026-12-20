@@ -26,6 +26,7 @@ static void posix_expect(cpm_context *c, const char *path, const char *text) {
   CHECK(done == strlen(text) && !memcmp(data, text, done));
   CHECK(cpm_fd_close(c, fd) == CPM_OK);
 }
+#include "identity_cases.h"
 static void unlink_cases(cpm_context *c) {
   int a, b, alias, replacement;
   size_t n;
@@ -298,6 +299,7 @@ static void posix_cases(cpm_context *c) {
     posix_expect(c, "leaf", "long path");
     CHECK(cpm_posix_chdir(c, "/") == CPM_OK);
   }
+  identity_cases(c);
   rename_cases(c);
   unlink_cases(c);
   cpm_posix_destroy(c);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_namespace.h"
 #include "cpm3x_vfs.h"
+#include "cpm3x_identity.h"
 #include "cpm3x_posix.h"
 #include "text.h"
 typedef struct binding {
@@ -281,6 +282,76 @@ static void parent(cpm_text *path, size_t floor) {
     --path->length;
   path->data[path->length] = 0;
 }
+static int route_status(route *r, cpm_file_status *st) {
+  return r->backend->path_status ? r->backend->path_status(cpm_filesystem(r->backend), r->path, st) : CPM_UNSUPPORTED;
+}
+static int route_access(route *r, unsigned access) {
+  cpm_file_status st;
+  int result;
+  if (!r->vfs->context->identity.euid) return CPM_OK;
+  result = route_status(r, &st);
+  return result ? result : cpm_identity_access(r->vfs->context, &st, access);
+}
+static int search_directory(struct cpm_vfs *v, const char *path) {
+  route r = {0};
+  int result;
+  if (!v->context->identity.euid) return CPM_OK;
+  result = route_path(v, path, &r);
+  if (!result) result = route_access(&r, 1);
+  if (r.vfs) free_route(&r);
+  return result;
+}
+static int parent_status(struct cpm_vfs *v, const char *path, cpm_file_status *st) {
+  cpm_text name = {0}; route r = {0}; size_t floor = 0;
+  int result = cpm_text_string(v->context, &name, path);
+  while (path[floor] && path[floor] != ':') ++floor;
+  if (path[floor]) floor += 2;
+  if (!result) {
+    parent(&name, floor);
+    result = route_path(v, name.data, &r);
+  }
+  if (!result) result = route_status(&r, st);
+  if (r.vfs) free_route(&r);
+  cpm_text_free(v->context, &name);
+  return result;
+}
+static int mutation_access(struct cpm_vfs *v, const char *path, route *target, int exists) {
+  cpm_file_status parent_st, st;
+  cpm_context *c = v->context;
+  int result;
+  if (!c->identity.euid) return CPM_OK;
+  result = parent_status(v, path, &parent_st);
+  if (!result) result = cpm_identity_access(c, &parent_st, 3);
+  if (!result && exists && (parent_st.mode & 01000) && parent_st.uid != c->identity.euid) {
+    result = route_status(target, &st);
+    if (!result && st.uid != c->identity.euid) result = CPM_PERMISSION;
+  }
+  return result;
+}
+static int owner_access(route *r) {
+  cpm_file_status st;
+  int result;
+  if (!r->vfs->context->identity.euid) return CPM_OK;
+  result = route_status(r, &st);
+  if (!result && st.uid != r->vfs->context->identity.euid) result = CPM_PERMISSION;
+  return result;
+}
+static int creation_owner(struct cpm_vfs *v, route *r, const char *path, int directory) {
+  cpm_file_status parent_st;
+  cpm_u32 gid = v->context->identity.egid;
+  int result;
+  if (!r->backend->ownership) return CPM_UNSUPPORTED;
+  result = parent_status(v, path, &parent_st);
+  if (result) return result;
+  if (parent_st.mode & 02000) gid = parent_st.gid;
+  result = r->backend->ownership(cpm_filesystem(r->backend), r->path, v->context->identity.euid, gid);
+  if (!result && directory && (parent_st.mode & 02000)) {
+    cpm_u32 mode;
+    result = r->backend->permissions ? r->backend->permissions(cpm_filesystem(r->backend), r->path, &mode, 0) : CPM_UNSUPPORTED;
+    if (!result) { mode |= 02000; result = r->backend->permissions(cpm_filesystem(r->backend), r->path, &mode, 1); }
+  }
+  return result;
+}
 static int read_target(route *r, cpm_text *target) {
   cpm_context *c = r->vfs->context;
   size_t n = 0;
@@ -354,6 +425,8 @@ restart:
     n = at - start;
     if (!n)
       break;
+    r = search_directory(v, path.data);
+    if (r) break;
     if (n == 1 && pending.data[start] == '.')
       continue;
     if (n == 2 && pending.data[start] == '.' &&
@@ -510,10 +583,11 @@ static int make_handle(struct cpm_vfs *v, route *r, char *canonical,
   h->mode = mode;
   status = duplicate(c, r->drive, &h->drive);
   if (!status)
-    status = directory ? r->backend->directory_open(cpm_filesystem(r->backend),
-                                                    r->path, &h->native)
+    status = directory ? ((mode & 0x8000U) && r->backend->directory_pin
+                          ? r->backend->directory_pin(cpm_filesystem(r->backend), r->path, &h->native)
+                          : r->backend->directory_open(cpm_filesystem(r->backend), r->path, &h->native))
                        : r->backend->open(cpm_filesystem(r->backend), r->path,
-                                          mode, &h->native);
+                                          mode & ~(unsigned)CPM_POSIX_OPEN, &h->native);
   if (status) {
     cpm_free(c, h->drive);
     cpm_free(c, h);
@@ -542,7 +616,8 @@ static int v_open(void *opaque, const char *path, unsigned mode, void **out) {
   route r = {0};
   char *canonical = NULL;
   unsigned flags = 0;
-  int result;
+  int result, created = 0;
+  cpm_file_info found;
   *out = NULL;
   result = lookup(v, path, mode & CPM_CREATE ? CPM_VFS_MISSING : 0, &canonical,
                   &r, NULL);
@@ -551,7 +626,16 @@ static int v_open(void *opaque, const char *path, unsigned mode, void **out) {
   if(!result && (mode&CPM_APPEND) && (!r.backend->append || !r.backend->file_flags)) result=CPM_UNSUPPORTED;
   if (!result && (mode & CPM_WRITE) && r.readonly)
     result = CPM_READ_ONLY;
-  if (!result && (mode & CPM_WRITE) && !internal_metadata(canonical)) {
+  if (!result) {
+    int exists = r.backend->link_info(cpm_filesystem(r.backend), r.path, &found);
+    if (exists == CPM_NOT_FOUND && (mode & CPM_CREATE)) {
+      created = 1;
+      if (v->context->identity.euid && !r.backend->ownership) result = CPM_UNSUPPORTED;
+      if (!result) result = mutation_access(v, canonical, &r, 0);
+    } else if (exists) result = exists;
+    else result = route_access(&r, ((mode & CPM_READ) ? 4U : 0U) | ((mode & CPM_WRITE) ? 2U : 0U));
+  }
+  if (!result && !(mode & CPM_POSIX_OPEN) && (mode & CPM_WRITE) && !internal_metadata(canonical)) {
     result = cpm_attributes(v->context, canonical, &flags, 0);
     if (result == CPM_NOT_FOUND)
       result = CPM_OK;
@@ -562,6 +646,10 @@ static int v_open(void *opaque, const char *path, unsigned mode, void **out) {
     result = cpm_authorize(v->context, canonical, (mode & CPM_WRITE) ? 2 : 1);
   if (!result)
     result = make_handle(v, &r, canonical, 0, mode, out);
+  if (!result && created && r.backend->ownership) {
+    result = creation_owner(v, &r, canonical, 0);
+    if (result) { (void)close_handle(v, *out); *out = NULL; canonical = NULL; }
+  }
   if (result)
     cpm_free(v->context, canonical);
   if (r.vfs)
@@ -707,16 +795,24 @@ static int v_link_info(void *opaque, const char *path, cpm_file_info *info) {
 }
 static int v_mkdir(void *opaque, const char *path) {
   struct cpm_vfs *v = opaque;
-  route r = {0};
-  int result = lookup(v, path, CPM_VFS_MISSING, NULL, &r, NULL);
-  if (!result && r.readonly)
-    result = CPM_READ_ONLY;
-  if (!result)
-    result = r.backend->make_directory
-                 ? r.backend->make_directory(cpm_filesystem(r.backend), r.path)
-                 : CPM_UNSUPPORTED;
-  if (r.vfs)
-    free_route(&r);
+  route r = {0}; char *canonical = NULL;
+  cpm_file_info info; int created = 0;
+  int result = lookup(v, path, CPM_VFS_MISSING, &canonical, &r, NULL);
+  if (!result && r.readonly) result = CPM_READ_ONLY;
+  if (!result) {
+    result = r.backend->link_info(cpm_filesystem(r.backend), r.path, &info);
+    if (!result) result = (info.flags & CPM_INFO_DIRECTORY) ? CPM_OK : CPM_EXISTS;
+    else if (result == CPM_NOT_FOUND) {
+      result = v->context->identity.euid && !r.backend->ownership ? CPM_UNSUPPORTED : CPM_OK;
+      if (!result) result = mutation_access(v, canonical, &r, 0);
+      if (!result) result = r.backend->make_directory
+        ? r.backend->make_directory(cpm_filesystem(r.backend), r.path) : CPM_UNSUPPORTED;
+      created = !result;
+    }
+  }
+  if (!result && created && r.backend->ownership) result = creation_owner(v, &r, canonical, 1);
+  cpm_free(v->context, canonical);
+  if (r.vfs) free_route(&r);
   return result;
 }
 static int v_dir_open(void *opaque, const char *path, void **out) {
@@ -731,6 +827,7 @@ static int v_dir_open(void *opaque, const char *path, void **out) {
     result = CPM_NOT_DIRECTORY;
   if (!result && (!r.backend->directory_open || !r.backend->directory_close))
     result = CPM_UNSUPPORTED;
+  if (!result) result = route_access(&r, 4);
   if (!result)
     result = make_handle(v, &r, canonical, 1, 0, out);
   if (result)
@@ -739,10 +836,28 @@ static int v_dir_open(void *opaque, const char *path, void **out) {
     free_route(&r);
   return result;
 }
+int cpm_vfs_pin_directory(cpm_context *c, const char *path, void **out) {
+  route r = {0}; char *canonical = NULL; cpm_file_info info;
+  int result;
+  if (!c || !c->vfs || !out) return CPM_INVALID;
+  *out = NULL;
+  result = lookup(c->vfs, path, 0, &canonical, &r, &info);
+  if (!result && !(info.flags & CPM_INFO_DIRECTORY)) result = CPM_NOT_DIRECTORY;
+  if (!result) result = route_access(&r, 1);
+  if (!result && ((!r.backend->directory_pin && !r.backend->directory_open) || !r.backend->directory_close)) result = CPM_UNSUPPORTED;
+  if (!result) result = make_handle(c->vfs, &r, canonical, 1, 0x8000U, out);
+  if (result) cpm_free(c, canonical);
+  if (r.vfs) free_route(&r);
+  return result;
+}
+static int v_dir_pin(void *opaque, const char *path, void **out) {
+  return cpm_vfs_pin_directory(((struct cpm_vfs *)opaque)->context, path, out);
+}
 static int v_dir_next(void *opaque, void *dir, const char **name) {
   handle *h = valid(opaque, dir, 1);
   if (!h || !name)
     return CPM_INVALID;
+  if (h->mode & 0x8000U) return CPM_ACCESS;
   return h->backend->directory_next
              ? h->backend->directory_next(cpm_filesystem(h->backend), h->native,
                                           name)
@@ -792,6 +907,7 @@ static int v_metadata(void *opaque, const char *path, const char *key,
   int result = lookup(opaque, path, 0, NULL, &r, NULL);
   if (!result && set && r.readonly)
     result = CPM_READ_ONLY;
+  if (!result && set) result = owner_access(&r);
   if (!result)
     result = r.backend->metadata
                  ? r.backend->metadata(cpm_filesystem(r.backend), r.path, key,
@@ -807,6 +923,7 @@ static int v_attributes(void *opaque, const char *path, unsigned *flags,
   int result = lookup(opaque, path, 0, NULL, &r, NULL);
   if (!result && set && r.readonly)
     result = CPM_READ_ONLY;
+  if (!result && set) result = owner_access(&r);
   if (!result)
     result = r.backend->attributes
                  ? r.backend->attributes(cpm_filesystem(r.backend), r.path,
@@ -822,6 +939,7 @@ static int v_timestamps(void *opaque, const char *path, cpm_time times[3],
   int result = lookup(opaque, path, 0, NULL, &r, NULL);
   if (!result && set && r.readonly)
     result = CPM_READ_ONLY;
+  if (!result && set) result = owner_access(&r);
   if (!result)
     result = r.backend->timestamps
                  ? r.backend->timestamps(cpm_filesystem(r.backend), r.path,
@@ -837,6 +955,7 @@ static int v_permissions(void *opaque, const char *path, cpm_u32 *bits,
   int result = lookup(opaque, path, 0, NULL, &r, NULL);
   if (!result && set && r.readonly)
     result = CPM_READ_ONLY;
+  if (!result && set) result = owner_access(&r);
   if (!result)
     result = r.backend->permissions
                  ? r.backend->permissions(cpm_filesystem(r.backend), r.path,
@@ -844,6 +963,22 @@ static int v_permissions(void *opaque, const char *path, cpm_u32 *bits,
                  : CPM_UNSUPPORTED;
   if (r.vfs)
     free_route(&r);
+  return result;
+}
+static int v_ownership(void *opaque, const char *path, cpm_u32 uid, cpm_u32 gid) {
+  struct cpm_vfs *v = opaque;
+  route r = {0}; cpm_file_status st;
+  int result = lookup(v, path, CPM_VFS_NOFOLLOW, NULL, &r, NULL);
+  if (!result && r.readonly) result = CPM_READ_ONLY;
+  if (!result && v->context->identity.euid) {
+    result = route_status(&r, &st);
+    if (!result && (st.uid != v->context->identity.euid ||
+        (uid != CPM_ID_KEEP && uid != st.uid) ||
+        (gid != CPM_ID_KEEP && !cpm_identity_in_group(v->context, gid)))) result = CPM_PERMISSION;
+  }
+  if (!result) result = r.backend->ownership
+    ? r.backend->ownership(cpm_filesystem(r.backend), r.path, uid, gid) : CPM_UNSUPPORTED;
+  if (r.vfs) free_route(&r);
   return result;
 }
 static int current_route(struct cpm_vfs *v, route *r) {
@@ -939,11 +1074,12 @@ static int remove_node(cpm_context *c, const char *path,int directory_only) {
     result = directory_pinned(v,&r);
   if (!result && r.readonly)
     result = CPM_READ_ONLY;
+  if (!result) result = mutation_access(v, canonical, &r, 1);
   if (!result && !(info.flags & CPM_INFO_SYMLINK) &&
       !internal_metadata(canonical)) {
     unsigned flags = 0;
     result = cpm_attributes(c, canonical, &flags, 0);
-    if (!result && directory_only >= 0 && (flags & CPM_INFO_READONLY))
+    if (!result && directory_only == 0 && (flags & CPM_INFO_READONLY))
       result = CPM_READ_ONLY;
     if (!result)
       result = cpm_authorize(c, canonical, 4);
@@ -997,6 +1133,8 @@ int cpm_vfs_rename(cpm_context *c, const char *from, const char *to) {
     result = CPM_CROSS_DEVICE;
   if (!result && (a.readonly || b.readonly))
     result = CPM_READ_ONLY;
+  if (!result) result = mutation_access(v, source, &a, 1);
+  if (!result) result = mutation_access(v, target, &b, 0);
   if (!result && (info.flags & CPM_INFO_DIRECTORY))
     result = cwd_busy(c, source);
   if (!result && !(info.flags & CPM_INFO_SYMLINK) &&
@@ -1058,6 +1196,8 @@ int cpm_vfs_rename_replace(cpm_context *c, const char *from, const char *to) {
     if (!result) result = b.backend->path_status(cpm_filesystem(b.backend), b.path, &sb);
     if (!result && !cpm_offset_compare(sa.inode, sb.inode) && !cpm_offset_compare(sa.device, sb.device)) goto out;
   }
+  if (!result) result = mutation_access(c->vfs, source, &a, 1);
+  if (!result) result = mutation_access(c->vfs, target, &b, present);
   if (!result && (is_mount_root(c->vfs, source) || is_mount_root(c->vfs, target))) result = CPM_BUSY;
   if (!result && (info.flags & CPM_INFO_DIRECTORY)) result = cwd_busy(c, source);
   if (!result && present && (existing.flags & CPM_INFO_DIRECTORY)) result = cwd_busy(c, target);
@@ -1086,10 +1226,11 @@ int cpm_vfs_symlink(cpm_context *c, const char *target, const char *path) {
   route r = {0};
   cpm_file_info info;
   int result;
+  char *canonical = NULL;
   if (!c || !c->vfs || !target || !*target || !path)
     return CPM_INVALID;
   result =
-      lookup(c->vfs, path, CPM_VFS_NOFOLLOW | CPM_VFS_MISSING, NULL, &r, NULL);
+      lookup(c->vfs, path, CPM_VFS_NOFOLLOW | CPM_VFS_MISSING, &canonical, &r, NULL);
   if (!result && r.readonly)
     result = CPM_READ_ONLY;
   if (!result) {
@@ -1099,10 +1240,14 @@ int cpm_vfs_symlink(cpm_context *c, const char *target, const char *path) {
     else if (result == CPM_NOT_FOUND)
       result = CPM_OK;
   }
+  if (!result && c->identity.euid && !r.backend->ownership) result = CPM_UNSUPPORTED;
+  if (!result) result = mutation_access(c->vfs, canonical, &r, 0);
   if (!result)
     result = r.backend->symlink
                  ? r.backend->symlink(cpm_filesystem(r.backend), target, r.path)
                  : CPM_UNSUPPORTED;
+  if (!result && r.backend->ownership) result = creation_owner(c->vfs, &r, canonical, 0);
+  cpm_free(c, canonical);
   if (r.vfs)
     free_route(&r);
   return result;
@@ -1132,13 +1277,14 @@ int cpm_vfs_link(cpm_context *c, const char *existing, const char *new_name) {
   route a = {0}, b = {0};
   cpm_file_info info;
   int result;
+  char *canonical = NULL;
   if (!c || !c->vfs || !existing || !new_name)
     return CPM_INVALID;
   result = lookup(c->vfs, existing, CPM_VFS_NOFOLLOW, NULL, &a, &info);
   if (!result && (info.flags & CPM_INFO_DIRECTORY))
     result = CPM_ACCESS;
   if (!result)
-    result = lookup(c->vfs, new_name, CPM_VFS_NOFOLLOW | CPM_VFS_MISSING, NULL,
+    result = lookup(c->vfs, new_name, CPM_VFS_NOFOLLOW | CPM_VFS_MISSING, &canonical,
                     &b, NULL);
   if (!result && !same_volume(&a, &b))
     result = CPM_CROSS_DEVICE;
@@ -1165,10 +1311,12 @@ int cpm_vfs_link(cpm_context *c, const char *existing, const char *new_name) {
     else if (result == CPM_NOT_FOUND)
       result = CPM_OK;
   }
+  if (!result) result = mutation_access(c->vfs, canonical, &b, 0);
   if (!result)
     result = a.backend->link
                  ? a.backend->link(cpm_filesystem(a.backend), a.path, b.path)
                  : CPM_UNSUPPORTED;
+  cpm_free(c, canonical);
   if (a.vfs)
     free_route(&a);
   if (b.vfs)
@@ -1443,6 +1591,7 @@ int cpm_vfs_enable(cpm_context *c) {
   p->rename = v_rename;
   p->rename_replace = v_rename_replace;
   p->directory_open = v_dir_open;
+  p->directory_pin = v_dir_pin;
   p->directory_next = v_dir_next;
   p->directory_close = v_dir_close;
   p->directory_rewind = v_dir_rewind;
@@ -1454,6 +1603,7 @@ int cpm_vfs_enable(cpm_context *c) {
   p->attributes = v_attributes;
   p->timestamps = v_timestamps;
   p->permissions = v_permissions;
+  p->ownership = v_ownership;
   p->cache_configure = v_cache;
   p->allocation_map = v_allocation;
   p->execute = v_execute;

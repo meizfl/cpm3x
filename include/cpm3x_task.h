@@ -41,6 +41,7 @@ int cpm_scheduler_tick(cpm_scheduler *,cpm_u32 elapsed_ticks);
 int cpm_scheduler_bind_io(cpm_scheduler *, cpm_context *);
 /* Interrupt blocked I/O; signal dispatch chooses the thread separately. */
 int cpm_thread_interrupt_io(cpm_scheduler *, cpm_thread *);
+/* Trusted kernel factory, not a user API for selecting arbitrary IDs. */
 int cpm_process_create(cpm_scheduler *,cpm_context *parent,cpm_u32 uid,cpm_u32 gid,cpm_process **);
 cpm_context *cpm_process_context(cpm_process *);
 void cpm_process_credentials(const cpm_process *,cpm_u32 *uid,cpm_u32 *gid);

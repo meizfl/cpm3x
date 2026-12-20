@@ -2743,7 +2743,7 @@ int ext4_mode_set(const char *path, uint32_t mode)
 	return r;
 }
 
-int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
+int ext4_owner_set_time(const char *path, uint32_t uid, uint32_t gid, int64_t now)
 {
 	int r;
 	struct ext4_inode_ref inode_ref;
@@ -2761,8 +2761,14 @@ int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
 	if (r != EOK)
 		goto Finish;
 
-	ext4_inode_set_uid(inode_ref.inode, uid);
-	ext4_inode_set_gid(inode_ref.inode, gid);
+    r = ext4_rename_times(&inode_ref, now, false);
+    if (r != EOK) { ext4_fs_put_inode_ref(&inode_ref); ext4_trans_abort(mp); goto Finish; }
+    if (uid != UINT32_MAX) ext4_inode_set_uid(inode_ref.inode, uid);
+    if (gid != UINT32_MAX) ext4_inode_set_gid(inode_ref.inode, gid);
+    if (ext4_inode_is_type(&mp->fs.sb, inode_ref.inode, EXT4_INODE_MODE_FILE)) {
+        ext4_inode_set_mode(&mp->fs.sb, inode_ref.inode,
+            ext4_inode_get_mode(&mp->fs.sb, inode_ref.inode) & ~UINT32_C(06000));
+    }
 
 	inode_ref.dirty = true;
 	r = ext4_trans_put_inode_ref(mp, &inode_ref);
@@ -2771,6 +2777,11 @@ int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
 	EXT4_MP_UNLOCK(mp);
 
 	return r;
+}
+
+int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
+{
+    return ext4_owner_set_time(path, uid, gid, INT64_MIN);
 }
 
 int ext4_mode_get(const char *path, uint32_t *mode)

@@ -260,6 +260,22 @@ static int e_info(void *o, const char *path, cpm_file_info *info) {
   free(p);
   return status(r);
 }
+static int e_ownership(void *opaque, const char *path, cpm_u32 uid, cpm_u32 gid) {
+  cpm_ext4 *fs = opaque;
+  char *p;
+  cpm_time clock;
+  int64_t now = INT64_MIN;
+  int r;
+  if (fs->read_only) return CPM_READ_ONLY;
+  if (fs->original.clock_get) {
+    r = fs->original.clock_get(fs->original.opaque, &clock);
+    if (r) return r;
+    now = seconds(&clock);
+  }
+  p = path_for(fs, path); if (!p) return CPM_NOMEM;
+  r = status(ext4_owner_set_time(p, uid, gid, now));
+  free(p); return r;
+}
 static int e_permissions(void *o, const char *path, cpm_u32 *bits, int set) {
   cpm_ext4 *fs = o;
   char *p;
@@ -272,9 +288,9 @@ static int e_permissions(void *o, const char *path, cpm_u32 *bits, int set) {
     return CPM_NOMEM;
   r = ext4_mode_get(p, &mode);
   if (!r && set)
-    r = ext4_mode_set(p, (mode & ~UINT32_C(0777)) | (*bits & 0777));
+    r = ext4_mode_set(p, (mode & ~UINT32_C(07777)) | (*bits & 07777));
   else if (!r)
-    *bits = mode & 0777;
+    *bits = mode & 07777;
   free(p);
   return status(r);
 }
@@ -945,6 +961,7 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->link = e_link;
   p->make_directory = e_mkdir;
   p->directory_open = e_dir_open;
+  p->directory_pin = e_dir_open;
   p->directory_next = e_dir_next;
   p->directory_close = e_dir_close;
   p->directory_rewind = e_dir_rewind;
@@ -953,6 +970,7 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->flush = e_flush;
   p->disk_info = e_disk;
   p->permissions = e_permissions;
+  p->ownership = e_ownership;
   p->attributes = e_attributes;
   p->metadata = e_metadata;
   p->timestamps = e_timestamps;

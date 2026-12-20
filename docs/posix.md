@@ -31,8 +31,9 @@ checks the descriptor and access mode. Failed `dup2` allocation preserves the
 old destination. Context destruction closes descriptors before destroying VFS.
 File status comes from the open inode, with real size, inode/device identity,
 mode, link count, UID/GID, allocated sectors and UTC timestamps. It does not
-re-resolve the original filename. Reporting ownership does not enforce it:
-UID/GID access checks remain unfinished.
+re-resolve the original filename. Shared VFS enforces UID/GID discretionary
+access checks for path traversal, opens, namespace changes and metadata updates;
+see the identity contract below.
 
 The core API uses CPM status codes and two-word offsets. The target-newlib
 provider translates these to errno, ssize_t and off_t. Its ABI uses 64-bit
@@ -117,8 +118,8 @@ returns EBUSY rather than freeing an inode still used by a directory stream.
 Open regular files are registered per ext4 mount, across contexts. POSIX unlink
 uses a typed file-only backend operation: it never removes a directory and does
 not require write bits on the file itself. Legacy CP/M password policy remains
-in force; UID/GID parent-directory checks are still part of the unfinished
-ownership layer. Symlinks are removed without following the final link.
+in force alongside UID/GID parent-directory checks. Symlinks are removed
+without following the final link.
 
 Unlink immediately removes the name while independent open descriptions and
 dup aliases continue to access the inode, now reporting nlink=0. Reusing the
@@ -227,6 +228,57 @@ and interrupted waits. Native BIOS/UEFI probes exercise actual newlib pipe2,
 poll, read/write, fstat and fcntl, then pass 2000 bytes through a 512-byte pipe
 between separate process contexts using native kernel stack switches.
 
+## Identity and discretionary access
+
+Contexts own 32-bit real, effective and saved UID/GID values and a dynamically
+allocated supplementary group list. Scheduler process contexts deep-copy the
+group list; credential changes are shared by the threads of that process.
+The trusted kernel process factory initializes a requested identity; it is not
+a user syscall permitting arbitrary UID selection. Hosted initialization uses
+the actual host IDs and supplementary groups. Filesystem operations must also
+satisfy the host OS's permissions; changing a core identity does not change the
+host process credentials or create a host security sandbox.
+
+Target-newlib implements getuid/geteuid/getgid/getegid, setuid/setgid,
+seteuid/setegid, setreuid/setregid, GNU getresuid/getresgid/setresuid/setresgid,
+getgroups/setgroups and pathname chown/lchown. Unprivileged changes are limited
+to the permitted existing IDs; only effective UID 0 can replace supplementary
+groups. Errors distinguish EPERM from EACCES. Permanent setuid from root updates
+all three IDs; changing only effective UID preserves the saved ID.
+
+VFS checks search permission on each traversed directory, including before
+processing dot/dotdot. File opens check owner/group/other R/W permissions;
+creation, unlink and rename check parent W/X permissions. Sticky directories
+also require root, directory ownership or ownership of the affected entry.
+Chmod and ownership updates enforce owner/root rules. A nonroot owner may select
+a group it belongs to but cannot transfer ownership to another UID. UID 0
+bypasses ordinary DAC; the explicit execute-access helper still requires an
+execute bit for a regular file. Native CP/M paths and POSIX aliases use these
+same checks. CP/M USER areas do not change credentials.
+
+New files and directories receive the creating process's effective UID. Their
+GID follows the parent's setgid bit or the process's effective GID; subdirectories
+inherit the parent's setgid bit. Chown clears set-ID bits on regular files.
+Pipe fstat reports the creator identity. Access on an already-open description
+is retained after a credential or mode change. Existing-directory idempotent
+creation never reassigns its owner. Search-only cwd pins are separate from
+readable directory streams: chdir into an execute-only directory works, and
+read-only directories can be listed without gaining search permission. Linux
+hosted pins use O_PATH; the native ext4 backend pins the directory inode.
+
+Common tests cover saved-ID transitions, failed privilege recovery, independent
+group-list copies, group access, sticky protection, creation ownership, setgid
+inheritance, directory R/X separation and retained descriptors after UID changes.
+Native BIOS/UEFI tests use actual newlib identity, chown/chmod, open/fstat and
+read calls against ext4 under separate bound contexts.
+
+This is not a complete multiuser security boundary. Native tasks still share
+kernel memory; MMU/user-mode isolation, executable set-ID transitions and
+clearing set-ID bits on all write/truncate paths are not implemented. ACLs,
+capabilities, login/account databases, access/faccessat using real IDs, fchown
+and fchmod on open inodes, and the remaining credential/process syscalls still
+need work. Console ownership and terminal sessions are also unfinished.
+
 ## Remaining work
 
 O_NONBLOCK is stored on the shared open description. It controls anonymous
@@ -237,8 +289,8 @@ provider. Directory-relative *at calls, fchdir,
 readdir_r/scandir, finite poll timeouts, select, signals, fork/spawn/exec, general
 descriptor inheritance and remaining libc process state remain unfinished. In particular,
 unlink on nonjournalled ext4 and recovery of foreign linked-orphan truncations
-remain unsupported. POSIX UID/GID search/access checks and ownership
-mutation are also unfinished. Console descriptors use board console callbacks,
+remain unsupported. Descriptor-based ownership/mode changes and the remaining
+identity facilities listed above are unfinished. Console descriptors use board console callbacks,
 without POSIX terminal line discipline or termios.
 
 The native kernel's boot probe exercises real target-newlib stdio, shared dup

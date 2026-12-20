@@ -6,6 +6,7 @@
 #include "cpm3x_posix.h"
 #include "cpm3x_task.h"
 #include "cpm3x_fd.h"
+#include "cpm3x_identity.h"
 static void clear(void *p, size_t n) {
   unsigned char *b = p;
   while (n--)
@@ -15,7 +16,6 @@ struct cpm_process {
   struct cpm_process *next;
   cpm_scheduler *scheduler;
   cpm_context context;
-  cpm_u32 uid, gid;
 };
 struct cpm_thread {
   struct cpm_thread *next, *joiner, *wait_next, *joining;
@@ -130,8 +130,6 @@ int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
   if (!p)
     return CPM_NOMEM;
   p->scheduler = s;
-  p->uid = uid;
-  p->gid = gid;
   clone.parent = parent;
   clone.child = &p->context;
   r = cpm_init(&p->context, &parent->platform);
@@ -151,6 +149,10 @@ int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
     release(s, p);
     return r;
   }
+  r = cpm_identity_clone(&p->context, parent);
+  if (r) { cpm_destroy(&p->context); release(s, p); return r; }
+  p->context.identity.uid = p->context.identity.euid = p->context.identity.suid = uid;
+  p->context.identity.gid = p->context.identity.egid = p->context.identity.sgid = gid;
   p->next = s->processes;
   s->processes = p;
   *out = p;
@@ -161,9 +163,9 @@ cpm_context *cpm_process_context(cpm_process *p) {
 }
 void cpm_process_credentials(const cpm_process *p, cpm_u32 *uid, cpm_u32 *gid) {
   if (uid)
-    *uid = p->uid;
+    *uid = p->context.identity.euid;
   if (gid)
-    *gid = p->gid;
+    *gid = p->context.identity.egid;
 }
 static int suspend(cpm_scheduler *s) {
   cpm_thread *t = s->current;

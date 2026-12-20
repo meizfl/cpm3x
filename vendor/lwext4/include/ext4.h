@@ -460,6 +460,7 @@ int ext4_mode_get(const char *path, uint32_t *mode);
  *
  * @return  Standard error code.*/
 int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid);
+int ext4_owner_set_time(const char *, uint32_t uid, uint32_t gid, int64_t now);
 
 /**@brief Get file/directory/link owner and group.
  *

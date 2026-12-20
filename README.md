@@ -144,9 +144,9 @@ keeps its existing path and child-process behavior unless VFS is enabled.
 VFS child execution is currently unsupported because namespace inheritance
 has not yet been implemented for native hosted executables.
 
-CP/M user areas are not authentication or privilege elevation. UID/GID access
-checks, POSIX namespace aliases, and the complete POSIX subsystem remain under
-development. Path-based hosted backends and process roots are not an OS security
+CP/M user areas are not authentication or privilege elevation. POSIX aliases
+and UID/GID discretionary access checks use the shared VFS. The complete POSIX
+subsystem remains under development. Path-based hosted backends and process roots are not an OS security
 sandbox. After POSIX is complete, BusyBox will be cross-compiled for the CPM3X
 ABI and tested on the native kernel.
 
@@ -187,8 +187,13 @@ POSIX rename replaces existing files, symlinks and empty directories in one
 ext4 journal transaction, retaining replaced inodes held by open handles.
 Tests cover native journal replay after a cut before checkpointing.
 
-Process execution, ownership enforcement,
-remaining libc process state and terminal support remain unfinished. See
+Contexts now carry real/effective/saved UID/GID and supplementary groups. VFS
+checks directory search, file access, parent mutation permissions and sticky
+ownership rules; newlib exposes credential changes and chown/lchown. New ext4
+inodes receive the creating identity and inherit setgid directory groups.
+
+Process execution and isolation, remaining credential/libc facilities, signals
+and terminal support remain unfinished. See
 [POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
 has not yet been ported or executed.
 

@@ -222,6 +222,12 @@ int	setregid (gid_t __rgid, gid_t __egid);
 int	setreuid (uid_t __ruid, uid_t __euid);
 #endif
 pid_t   setsid (void);
+#if defined(__CPM3X__) && __GNU_VISIBLE
+int setresuid (uid_t, uid_t, uid_t);
+int setresgid (gid_t, gid_t, gid_t);
+int getresuid (uid_t *, uid_t *, uid_t *);
+int getresgid (gid_t *, gid_t *, gid_t *);
+#endif
 int     setuid (uid_t __uid);
 #if __BSD_VISIBLE || (__XSI_VISIBLE && __XSI_VISIBLE < 500)
 void	setusershell (void);

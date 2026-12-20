@@ -31,6 +31,7 @@ int cpm_posix_rmdir(cpm_context *, const char *);
 int cpm_posix_unlink(cpm_context *, const char *);
 int cpm_posix_rename(cpm_context *, const char *, const char *);
 int cpm_posix_chmod(cpm_context *, const char *, cpm_u32);
+int cpm_posix_chown(cpm_context *, const char *, cpm_u32 uid, cpm_u32 gid, int follow);
 int cpm_posix_symlink(cpm_context *, const char *, const char *);
 int cpm_posix_readlink(cpm_context *, const char *, char **);
 int cpm_posix_link(cpm_context *, const char *, const char *);

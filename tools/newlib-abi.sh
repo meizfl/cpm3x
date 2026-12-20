@@ -10,4 +10,5 @@ cksum vendor/newlib/newlib/libc/include/machine/_types.h \
       vendor/newlib/newlib/libc/include/sys/config.h \
       vendor/newlib/newlib/libc/include/poll.h \
       vendor/newlib/newlib/libc/include/sys/poll.h \
+      vendor/newlib/newlib/libc/include/sys/unistd.h \
       tools/build-newlib.sh | cksum

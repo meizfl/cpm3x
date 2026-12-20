@@ -51,15 +51,17 @@ Linux BusyBox, исполняемый хостом, не считается по
 Этап файловых дескрипторов: таблица на контекст, общие open descriptions для
 dup/dup2, независимые offsets для open, CLOEXEC, umask, seek/truncate, реальные
 inode metadata и подключение target-newlib stdio к VFS/ext4. Уточнённые границы
-этого этапа и оставшиеся POSIX-вызовы описаны в `posix.md`. Глобальная libc binding
-пока не заменяет контекст процесса при переключении планировщика.
+этого этапа и оставшиеся POSIX-вызовы описаны в `posix.md`. Опциональная cpm_newlib_attach_scheduler binding
+переключает контекст процесса и newlib reent; остальные глобальные состояния
+libc и блокировки ещё требуют доработки.
 
 Этап POSIX namespace: виртуальные /, /usr, /var, /volumes, стандартные и OpenRC
 отображения на нативные inode, component-wise links/.., отдельный cwd и umask,
 stat/lstat, mkdir/chmod, opendir/readdir/dirfd и динамический dirent в newlib.
 Проверяется в собственном ядре QEMU, включая виртуальное имя тома 400 байт.
-Замена rename, время жизни unlink/open, inode-anchored cwd, UID/GID checks и
-процессный ABI всё ещё обязательны до приёмки BusyBox; полный POSIX не объявлен.
+Замена rename, unlink/open с orphan recovery ext4 и базовые UID/GID DAC checks
+реализованы. Inode-anchored cwd, исполняемый процессный ABI, сигналы и терминалы
+ещё обязательны до приёмки BusyBox; полный POSIX не объявлен.
 
 O_APPEND и F_GETFL/F_SETFL: флаг общий для dup aliases, отдельный для open;
 дописыванию не мешает lseek. Hosted использует атомарный O_APPEND write ОС,

@@ -7,6 +7,7 @@
 #if defined(__linux__) && !defined(_TIME_BITS)
 #define _TIME_BITS 64
 #endif
+#define _GNU_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "cpm3x_host.h"
@@ -61,6 +62,7 @@ static int h_info(void *,const char *,cpm_file_info *);
 static int host_error(int e)
 {
     switch(e) {
+    case EPERM:return CPM_PERMISSION;
     case EXDEV:return CPM_CROSS_DEVICE;
     case ELOOP:return CPM_LOOP;
     case ENOTDIR:return CPM_NOT_DIRECTORY;
@@ -73,7 +75,7 @@ static int host_error(int e)
     case EINVAL:return CPM_INVALID;
     case ERANGE:return CPM_RANGE;
     case EROFS:return CPM_READ_ONLY;
-    case EACCES:case EPERM:return CPM_ACCESS;
+    case EACCES:return CPM_ACCESS;
 #ifdef ENOTSUP
     case ENOTSUP:return CPM_UNSUPPORTED;
 #endif
@@ -545,21 +547,58 @@ static int h_dir_close(void *o,void *directory)
     (void)o; s=FindClose(d->h) ? CPM_OK:CPM_IO; free(d); return s;
 }
 #else
-static int h_dir_open(void *o,const char *p,void **out)
-{ (void)o; *out=opendir(p); return *out ? CPM_OK:host_error(errno); }
-static int h_dir_next(void *o,void *d,const char **name)
-{
-    struct dirent *e;
-    (void)o;
-    for(;;) {
-        errno=0; e=readdir((DIR *)d);
-        if(!e) return errno ? host_error(errno):CPM_END;
-        if(strcmp(e->d_name,".") && strcmp(e->d_name,"..")) { *name=e->d_name; return CPM_OK; }
+typedef struct { DIR *stream; int fd; } host_directory;
+static int h_dir_open(void *opaque, const char *path, void **out) {
+    host_directory *d = malloc(sizeof(*d));
+    (void)opaque; *out = NULL;
+    if (!d) return CPM_NOMEM;
+    d->stream = opendir(path);
+    if (!d->stream) { int r = host_error(errno); free(d); return r; }
+    d->fd = dirfd(d->stream); *out = d; return CPM_OK;
+}
+static int h_dir_next(void *opaque, void *directory, const char **name) {
+    host_directory *d = directory;
+    struct dirent *entry;
+    (void)opaque;
+    if (!d->stream) return CPM_ACCESS;
+    for (;;) {
+        errno = 0; entry = readdir(d->stream);
+        if (!entry) return errno ? host_error(errno) : CPM_END;
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) { *name = entry->d_name; return CPM_OK; }
     }
 }
-static int h_dir_close(void *o,void *d)
-{ (void)o; return closedir((DIR *)d)==0 ? CPM_OK:host_error(errno); }
+static int h_dir_close(void *opaque, void *directory) {
+    host_directory *d = directory;
+    int result, saved_error;
+    (void)opaque;
+    result = d->stream ? closedir(d->stream) : close(d->fd); saved_error = errno;
+    free(d); return result ? host_error(saved_error) : CPM_OK;
+}
 #endif
+static int h_dir_pin(void *opaque, const char *path, void **out) {
+    (void)opaque; *out = NULL;
+#if !defined(_WIN32) && (defined(O_PATH) || defined(O_SEARCH))
+    host_directory *d = malloc(sizeof(*d));
+    int flags;
+    if (!d) return CPM_NOMEM;
+#ifdef O_PATH
+    flags = O_PATH;
+#else
+    flags = O_SEARCH;
+#endif
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    d->fd = open(path, flags); d->stream = NULL;
+    if (d->fd < 0) { int r = host_error(errno); free(d); return r; }
+    *out = d; return CPM_OK;
+#else
+    (void)path; return CPM_UNSUPPORTED;
+#endif
+}
 static int h_clock(void *o,cpm_time *out)
 {
     cpm_date d;
@@ -676,6 +715,15 @@ static int h_execute(void *o,const cpm_context *c,const char *path,int argc,cons
     }
     free(args); free(state); free(environment); return s;
 }
+static int h_ownership(void *opaque, const char *path, cpm_u32 uid, cpm_u32 gid) {
+    (void)opaque;
+#ifdef _WIN32
+    (void)path; (void)uid; (void)gid; return CPM_UNSUPPORTED;
+#else
+    return lchown(path, uid == UINT32_MAX ? (uid_t)-1 : (uid_t)uid,
+                       gid == UINT32_MAX ? (gid_t)-1 : (gid_t)gid) ? host_error(errno) : CPM_OK;
+#endif
+}
 static int h_permissions(void *o,const char *path,cpm_u32 *bits,int set)
 {
     (void)o;
@@ -684,8 +732,8 @@ static int h_permissions(void *o,const char *path,cpm_u32 *bits,int set)
 #else
     struct stat st;
     if(stat(path,&st)) return host_error(errno);
-    if(set) return chmod(path,(mode_t)(*bits&0777)) ? host_error(errno):CPM_OK;
-    *bits=(cpm_u32)(st.st_mode&0777);return CPM_OK;
+    if(set) return chmod(path,(mode_t)(*bits&07777)) ? host_error(errno):CPM_OK;
+    *bits=(cpm_u32)(st.st_mode&07777);return CPM_OK;
 #endif
 }
 static int h_link_info(void *o,const char *path,cpm_file_info *info)
@@ -745,7 +793,9 @@ static int h_dir_rewind(void *opaque,void *directory)
 #ifdef _WIN32
     (void)opaque;(void)directory;return CPM_UNSUPPORTED;
 #else
-    (void)opaque;rewinddir(directory);return CPM_OK;
+    host_directory *d=directory;
+    (void)opaque; if(!d->stream) return CPM_ACCESS;
+    rewinddir(d->stream);return CPM_OK;
 #endif
 }
 static int h_dir_status(void *opaque,void *directory,cpm_file_status *out)
@@ -754,7 +804,7 @@ static int h_dir_status(void *opaque,void *directory,cpm_file_status *out)
     (void)opaque;(void)directory;(void)out;return CPM_UNSUPPORTED;
 #else
     struct stat st;(void)opaque;
-    if(fstat(dirfd(directory),&st)) return host_error(errno);
+    if(fstat(((host_directory *)directory)->fd,&st)) return host_error(errno);
     return h_status_fill(&st,out);
 #endif
 }
@@ -767,10 +817,10 @@ void cpm_host_platform(cpm_platform *p)
     p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->remove_file=h_unlink; p->rename=h_rename; p->rename_replace=h_rename;
     p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;
-    p->directory_open=h_dir_open; p->directory_next=h_dir_next; p->directory_close=h_dir_close; p->directory_rewind=h_dir_rewind; p->directory_status=h_dir_status;
+    p->directory_open=h_dir_open; p->directory_pin=h_dir_pin; p->directory_next=h_dir_next; p->directory_close=h_dir_close; p->directory_rewind=h_dir_rewind; p->directory_status=h_dir_status;
     p->clock_get=h_clock; p->execute=h_execute;
     p->truncate=h_truncate; p->flush=h_flush; p->disk_info=h_disk;
-    p->metadata=h_metadata; p->permissions=h_permissions; p->attributes=h_attributes; p->timestamps=h_timestamps;
+    p->metadata=h_metadata; p->permissions=h_permissions; p->ownership=h_ownership; p->attributes=h_attributes; p->timestamps=h_timestamps;
     p->console_ready=h_ready; p->console_raw_read=h_raw;
     p->device_read=h_device_read; p->device_write=h_device_write; p->device_ready=h_device_ready;
     p->sleep_ms=h_sleep;

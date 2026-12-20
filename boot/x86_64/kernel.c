@@ -10,6 +10,7 @@
 #include "cpm3x_vfs.h"
 #include "cpm3x_newlib.h"
 #include "cpm3x_posix.h"
+#include "cpm3x_identity.h"
 #include <fcntl.h>
 #include <poll.h>
 #include <dirent.h>
@@ -642,6 +643,47 @@ static int long_directory_test(cpm_context *parent) {
   if(initialized) cpm_destroy(&child);
   return r;
 }
+static int identity_test(cpm_context *parent) {
+  cpm_context child;
+  struct stat st;
+  uid_t real, effective, saved;
+  int fd = -1, created = -1, r = CPM_OK, initialized = 0, bound = 0;
+  char text[8];
+  if (mkdir("/tmp/UIDProbe", 0700)) return namespace_error("UID mkdir");
+  fd = open("/tmp/UIDProbe/file", O_CREAT | O_EXCL | O_RDWR, 0600);
+  if (fd < 0 || write(fd, "secret", 6) != 6) r = CPM_IO;
+  if (fd >= 0 && close(fd)) r = CPM_IO;
+  if (!r && (chown("/tmp/UIDProbe/file", 2000, 200) || chown("/tmp/UIDProbe", 2000, 200))) r = CPM_IO;
+  if (!r) { r = cpm_init(&child, &parent->platform); initialized = !r; }
+  if (!r) r = cpm_mount(&child, "A", "/");
+  if (!r) r = cpm_vfs_enable(&child);
+  if (!r) r = cpm_posix_initialize(&child);
+  if (!r) r = cpm_identity_setresgid(&child, 200, 200, 200);
+  if (!r) r = cpm_identity_setresuid(&child, 0, 2000, 0);
+  if (!r) { r = cpm_newlib_bind(&child); bound = !r; }
+  fd = -1;
+  if (!r && (getresuid(&real, &effective, &saved) || real != 0 || effective != 2000 || saved != 0 ||
+             getuid() != 0 || geteuid() != 2000 || getgid() != 200)) r = CPM_CORRUPT;
+  if (!r) {
+    fd = open("/tmp/UIDProbe/file", O_RDONLY);
+    created = open("/tmp/UIDProbe/created", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || created < 0 || fstat(created, &st) || st.st_uid != 2000 || st.st_gid != 200) r = CPM_CORRUPT;
+  }
+  if (created >= 0 && close(created)) r = CPM_IO;
+  if (!r && (chmod("/tmp/UIDProbe/file", 0400) || seteuid(0) || setuid(3000))) r = CPM_IO;
+  if (!r) {
+    int denied = open("/tmp/UIDProbe/file", O_RDONLY);
+    if (denied >= 0 || errno != EACCES) r = CPM_CORRUPT;
+    if (denied >= 0) close(denied);
+    if (setuid(0) != -1 || errno != EPERM || geteuid() != 3000 ||
+        read(fd, text, sizeof(text)) != 6 || memcmp(text, "secret", 6)) r = CPM_CORRUPT;
+  }
+  if (fd >= 0 && close(fd)) r = CPM_IO;
+  if (bound) { int restore = cpm_newlib_bind(parent); if (!r) r = restore; }
+  if (initialized) cpm_destroy(&child);
+  if (!r && (unlink("/tmp/UIDProbe/file") || unlink("/tmp/UIDProbe/created") || rmdir("/tmp/UIDProbe"))) r = CPM_IO;
+  return r;
+}
 static int replace_test(void) {
   const char *from = "/tmp/ReplaceFrom.tmp", *to = "/tmp/ReplaceTo.tmp";
   int a = -1, b = -1, r = CPM_OK;
@@ -800,6 +842,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = replace_test();
   if (!r)
     puts("CPM3X POSIX RENAME PASS: atomic replacement and retained target inode");
+  if (!r)
+    r = identity_test(&context);
+  if (!r)
+    puts("CPM3X POSIX UID PASS: ownership, saved IDs, access checks and retained descriptors");
   if (!r)
     r = namespace_test(&context);
   if (!r)

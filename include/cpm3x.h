@@ -33,8 +33,8 @@ enum { CPM_OK, CPM_END, CPM_INVALID, CPM_NOMEM, CPM_IO, CPM_UNSUPPORTED,
        CPM_RANGE, CPM_NOT_FOUND, CPM_EXISTS, CPM_READ_ONLY, CPM_ACCESS, CPM_BUSY,
        CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY,
        CPM_BAD_DESCRIPTOR, CPM_IS_DIRECTORY, CPM_NOT_SEEKABLE, CPM_NOT_EMPTY, CPM_NAME_TOO_LONG,
-       CPM_AGAIN, CPM_BROKEN_PIPE, CPM_INTERRUPTED };
-enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8, CPM_APPEND=16 };
+       CPM_AGAIN, CPM_BROKEN_PIPE, CPM_INTERRUPTED, CPM_PERMISSION };
+enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8, CPM_APPEND=16, CPM_POSIX_OPEN=32 };
 enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8, CPM_INFO_SYMLINK=16 };
 typedef struct { cpm_offset size; unsigned flags; } cpm_file_info;
 /* Native inode metadata. mode uses UNIX file-type/permission bits; blocks
@@ -84,6 +84,7 @@ typedef struct {
     int (*info)(void *, const char *, cpm_file_info *);
     int (*make_directory)(void *, const char *);
     int (*directory_open)(void *, const char *, void **);
+    int (*directory_pin)(void *, const char *, void **); /* search-only cwd reference */
     int (*directory_next)(void *, void *, const char **);
     int (*directory_close)(void *, void *);
     int (*directory_rewind)(void *, void *);
@@ -105,6 +106,7 @@ typedef struct {
     int (*cache_configure)(void *,size_t *blocks,int set);
     int (*allocation_map)(void *,cpm_allocation_request *);
     int (*permissions)(void *,const char *,cpm_u32 *,int set); /* native permission bits */
+    int (*ownership)(void *, const char *, cpm_u32 uid, cpm_u32 gid);
     /* link_info must not follow the final symbolic link. readlink returns
      * allocated-size requirements through size and never adds a terminator. */
     int (*link_info)(void *,const char *,cpm_file_info *);
@@ -118,7 +120,13 @@ static inline void *cpm_filesystem(const cpm_platform *p)
 { return p->filesystem_opaque ? p->filesystem_opaque:p->opaque; }
 
 struct cpm_mount;
+typedef struct {
+    cpm_u32 uid, euid, suid, gid, egid, sgid;
+    cpm_u32 *groups;
+    size_t group_count;
+} cpm_identity;
 struct cpm_context {
+    cpm_identity identity;
     cpm_platform platform;
     struct cpm_mount *mounts;
     char *current_drive;

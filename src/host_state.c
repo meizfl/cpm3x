@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/types.h>
+#endif
 
 typedef struct {
   char *text;
@@ -249,6 +253,26 @@ int cpm_host_init(cpm_context *c, const char *root) {
   s = cpm_init(c, &platform);
   if (s)
     return s;
+#ifndef _WIN32
+  {
+    int count = getgroups(0, NULL);
+    gid_t *groups = NULL;
+    c->identity.uid = (cpm_u32)getuid();
+    c->identity.euid = c->identity.suid = (cpm_u32)geteuid();
+    c->identity.gid = (cpm_u32)getgid();
+    c->identity.egid = c->identity.sgid = (cpm_u32)getegid();
+    if (count < 0 || (size_t)count > SIZE_MAX / sizeof(*groups) ||
+        (size_t)count > SIZE_MAX / sizeof(*c->identity.groups)) { cpm_destroy(c); return CPM_IO; }
+    if (count) {
+      groups = malloc((size_t)count * sizeof(*groups));
+      c->identity.groups = c->platform.allocate(c->platform.opaque, (size_t)count * sizeof(*c->identity.groups));
+      if (!groups || !c->identity.groups) { free(groups); cpm_destroy(c); return CPM_NOMEM; }
+      if (getgroups(count, groups) != count) { free(groups); cpm_destroy(c); return CPM_IO; }
+      for (int i = 0; i < count; ++i) c->identity.groups[i] = (cpm_u32)groups[i];
+      free(groups); c->identity.group_count = (size_t)count;
+    }
+  }
+#endif
   if (root || !state) {
     s = cpm_mount(c, "A", root ? root : ".");
     if (s)

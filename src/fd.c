@@ -5,6 +5,7 @@ typedef struct {
   unsigned char *data;
   size_t capacity, head, used, readers, writers;
   cpm_offset inode;
+  cpm_u32 uid, gid;
   cpm_fd_runtime runtime;
   void *allocator;
   void (*release)(void *, void *);
@@ -130,6 +131,13 @@ void cpm_fd_destroy(cpm_context *c) {
   cpm_free(c, c->fds);
   c->fds = NULL;
 }
+static int posix_native_open(cpm_context *c, const char *path, unsigned mode, void **out) {
+  char *canonical = NULL;
+  int r = cpm_resolve(c, path, &canonical);
+  if (!r) r = c->platform.open(cpm_filesystem(&c->platform), canonical, mode | CPM_POSIX_OPEN, out);
+  cpm_free(c, canonical);
+  return r;
+}
 int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
                 cpm_u32 creation_mode, int *out) {
   descriptor *d;
@@ -138,7 +146,7 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
   unsigned mode = 0;
   int r, number, created = 0;
   if (!c || !c->fds || !c->vfs || !path || !*path || !out ||
-      (creation_mode & ~UINT32_C(0777)) ||
+      (creation_mode & ~UINT32_C(07777)) ||
       !(flags & (CPM_FD_READ | CPM_FD_WRITE)) ||
       (flags & ~(63U | CPM_FD_APPEND | CPM_FD_NONBLOCK)) ||
       ((flags & CPM_FD_TRUNCATE) && !(flags & CPM_FD_WRITE)) ||
@@ -181,12 +189,12 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
     if (!c->platform.permissions)
       r = CPM_UNSUPPORTED;
     else
-      r = cpm_open(c, path, mode | CPM_WRITE | CPM_CREATE, &o->file);
+      r = posix_native_open(c, path, mode | CPM_WRITE | CPM_CREATE, &o->file);
     created = !r;
     if (r == CPM_EXISTS && !(flags & CPM_FD_EXCLUSIVE))
-      r = cpm_open(c, path, mode, &o->file);
+      r = posix_native_open(c, path, mode, &o->file);
   } else if (!r) {
-    r = cpm_open(c, path, mode, &o->file);
+    r = posix_native_open(c, path, mode, &o->file);
   }
   if (!r && created) {
     cpm_u32 bits = creation_mode & ~c->fds->mask;
@@ -411,6 +419,7 @@ int cpm_fd_pipe(cpm_context *c, size_t capacity, unsigned flags, int ends[2]) {
   }
   (void)cpm_offset_add(&next_pipe, 1);
   p->inode = next_pipe;
+  p->uid = c->identity.euid; p->gid = c->identity.egid;
   p->capacity = capacity; p->readers = p->writers = 1;
   p->runtime = c->fds->runtime;
   p->allocator = c->platform.opaque; p->release = c->platform.release;
@@ -703,6 +712,7 @@ int cpm_fd_stat(cpm_context *c, int fd, cpm_fd_info *info) {
     info->status.mode = 0010000 | 0600;
     info->status.links = 1;
     info->status.inode = p->inode;
+    info->status.uid = p->uid; info->status.gid = p->gid;
     info->status.device.hi = UINT32_MAX;
     info->status.device.lo = 2;
     return CPM_OK;

@@ -10,6 +10,7 @@
 #include "cpm3x_newlib.h"
 #include "cpm3x_posix.h"
 #include "cpm3x_task.h"
+#include "cpm3x_identity.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +43,9 @@ static void set_error(int value) {
 }
 static int failure(int status) {
   switch (status) {
+  case CPM_PERMISSION:
+    set_error(EPERM);
+    break;
   case CPM_AGAIN:
     set_error(EAGAIN);
     break;
@@ -334,7 +338,7 @@ int _open(const char *path, int flags, ...) {
     va_start(ap, flags);
     mode = va_arg(ap, int);
     va_end(ap);
-    if (mode & ~0777)
+    if (mode & ~07777)
       return failure(CPM_UNSUPPORTED);
     if (flags & O_EXCL)
       native |= CPM_FD_EXCLUSIVE;
@@ -700,6 +704,99 @@ int _rename_r(struct _reent *reent, const char *source, const char *destination)
 }
 int _unlink(const char *path) {
   int r = cpm_posix_unlink(files, path);
+  return r ? failure(r) : 0;
+}
+uid_t getuid(void) { return files ? (uid_t)files->identity.uid : 0; }
+uid_t geteuid(void) { return files ? (uid_t)files->identity.euid : 0; }
+gid_t getgid(void) { return files ? (gid_t)files->identity.gid : 0; }
+gid_t getegid(void) { return files ? (gid_t)files->identity.egid : 0; }
+int setuid(uid_t id) { int r = cpm_identity_setuid(files, (cpm_u32)id); return r ? failure(r) : 0; }
+int setgid(gid_t id) { int r = cpm_identity_setgid(files, (cpm_u32)id); return r ? failure(r) : 0; }
+int seteuid(uid_t id) {
+  int r;
+  if ((cpm_u32)id == CPM_ID_KEEP) return failure(CPM_INVALID);
+  r = cpm_identity_setresuid(files, CPM_ID_KEEP, (cpm_u32)id, CPM_ID_KEEP);
+  return r ? failure(r) : 0;
+}
+int setegid(gid_t id) {
+  int r;
+  if ((cpm_u32)id == CPM_ID_KEEP) return failure(CPM_INVALID);
+  r = cpm_identity_setresgid(files, CPM_ID_KEEP, (cpm_u32)id, CPM_ID_KEEP);
+  return r ? failure(r) : 0;
+}
+int setresuid(uid_t real, uid_t effective, uid_t saved) {
+  int r = cpm_identity_setresuid(files, (cpm_u32)real, (cpm_u32)effective, (cpm_u32)saved);
+  return r ? failure(r) : 0;
+}
+int setresgid(gid_t real, gid_t effective, gid_t saved) {
+  int r = cpm_identity_setresgid(files, (cpm_u32)real, (cpm_u32)effective, (cpm_u32)saved);
+  return r ? failure(r) : 0;
+}
+int getresuid(uid_t *real, uid_t *effective, uid_t *saved) {
+  if (!real || !effective || !saved) { set_error(EFAULT); return -1; }
+  if (!files) return failure(CPM_UNSUPPORTED);
+  *real = (uid_t)files->identity.uid; *effective = (uid_t)files->identity.euid; *saved = (uid_t)files->identity.suid;
+  return 0;
+}
+int getresgid(gid_t *real, gid_t *effective, gid_t *saved) {
+  if (!real || !effective || !saved) { set_error(EFAULT); return -1; }
+  if (!files) return failure(CPM_UNSUPPORTED);
+  *real = (gid_t)files->identity.gid; *effective = (gid_t)files->identity.egid; *saved = (gid_t)files->identity.sgid;
+  return 0;
+}
+int setreuid(uid_t real, uid_t effective) {
+  cpm_u32 saved;
+  int r;
+  if (!files) return failure(CPM_UNSUPPORTED);
+  if (files->identity.euid && (cpm_u32)real != CPM_ID_KEEP &&
+      (cpm_u32)real != files->identity.uid && (cpm_u32)real != files->identity.euid)
+    return failure(CPM_PERMISSION);
+  saved = ((cpm_u32)real != CPM_ID_KEEP ||
+      ((cpm_u32)effective != CPM_ID_KEEP && (cpm_u32)effective != files->identity.uid))
+      ? ((cpm_u32)effective == CPM_ID_KEEP ? files->identity.euid : (cpm_u32)effective) : CPM_ID_KEEP;
+  r = cpm_identity_setresuid(files, (cpm_u32)real, (cpm_u32)effective, saved);
+  return r ? failure(r) : 0;
+}
+int setregid(gid_t real, gid_t effective) {
+  cpm_u32 saved;
+  int r;
+  if (!files) return failure(CPM_UNSUPPORTED);
+  if (files->identity.euid && (cpm_u32)real != CPM_ID_KEEP &&
+      (cpm_u32)real != files->identity.gid && (cpm_u32)real != files->identity.egid)
+    return failure(CPM_PERMISSION);
+  saved = ((cpm_u32)real != CPM_ID_KEEP ||
+      ((cpm_u32)effective != CPM_ID_KEEP && (cpm_u32)effective != files->identity.gid))
+      ? ((cpm_u32)effective == CPM_ID_KEEP ? files->identity.egid : (cpm_u32)effective) : CPM_ID_KEEP;
+  r = cpm_identity_setresgid(files, (cpm_u32)real, (cpm_u32)effective, saved);
+  return r ? failure(r) : 0;
+}
+int getgroups(int size, gid_t *groups) {
+  if (!files) return failure(CPM_UNSUPPORTED);
+  if (size < 0 || (size && (size_t)size < files->identity.group_count)) return failure(CPM_INVALID);
+  if (files->identity.group_count > INT_MAX) return failure(CPM_RANGE);
+  if (size && files->identity.group_count && !groups) { set_error(EFAULT); return -1; }
+  if (size) for (size_t i = 0; i < files->identity.group_count; ++i) groups[i] = (gid_t)files->identity.groups[i];
+  return (int)files->identity.group_count;
+}
+int setgroups(int size, const gid_t *groups) {
+  cpm_u32 *copy;
+  int r;
+  if (!files) return failure(CPM_UNSUPPORTED);
+  if (files->identity.euid) return failure(CPM_PERMISSION);
+  if (size < 0 || (size_t)size > SIZE_MAX / sizeof(*copy)) return failure(CPM_INVALID);
+  if (size && !groups) { set_error(EFAULT); return -1; }
+  copy = size ? malloc((size_t)size * sizeof(*copy)) : NULL;
+  if (size && !copy) return failure(CPM_NOMEM);
+  for (int i = 0; i < size; ++i) copy[i] = (cpm_u32)groups[i];
+  r = cpm_identity_setgroups(files, copy, (size_t)size);
+  free(copy); return r ? failure(r) : 0;
+}
+int chown(const char *path, uid_t uid, gid_t gid) {
+  int r = cpm_posix_chown(files, path, (cpm_u32)uid, (cpm_u32)gid, 1);
+  return r ? failure(r) : 0;
+}
+int lchown(const char *path, uid_t uid, gid_t gid) {
+  int r = cpm_posix_chown(files, path, (cpm_u32)uid, (cpm_u32)gid, 0);
   return r ? failure(r) : 0;
 }
 int _getpid(void) { return 1; }

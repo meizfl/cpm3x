@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_posix.h"
 #include "cpm3x_vfs.h"
+#include "cpm3x_identity.h"
 #include "text.h"
 typedef struct {
   const char *path, *native;
@@ -232,7 +233,9 @@ int cpm_posix_lookup(cpm_context *c, const char *input, unsigned flags,
       r = CPM_NOT_DIRECTORY;
       break;
     }
+    r = cpm_identity_access(c, &node.status, 1);
     cpm_posix_node_free(c, &node);
+    if (r) break;
     start = pending.data + cursor;
     end = start;
     while (*end && *end != '/')
@@ -424,11 +427,8 @@ int cpm_posix_chdir(cpm_context *c, const char *path) {
     return r;
   if ((node.status.mode & 0170000) != 0040000)
     r = CPM_NOT_DIRECTORY;
-  else if (node.native)
-    r = c->platform.directory_open && c->platform.directory_close
-            ? c->platform.directory_open(cpm_filesystem(&c->platform),
-                                         node.native, &handle)
-            : CPM_UNSUPPORTED;
+  if (!r) r = cpm_identity_access(c, &node.status, 1);
+  if (!r && node.native) r = cpm_vfs_pin_directory(c, node.native, &handle);
   if (!r) {
     if (c->posix->cwd_handle)
       c->platform.directory_close(cpm_filesystem(&c->platform),
@@ -457,7 +457,7 @@ int cpm_posix_mkdir(cpm_context *c, const char *path, cpm_u32 mode) {
   cpm_posix_node node;
   cpm_u32 bits;
   int r;
-  if (mode & ~UINT32_C(0777))
+  if (mode & ~UINT32_C(07777))
     return CPM_UNSUPPORTED;
   r = cpm_posix_lookup(c, path,
                        CPM_POSIX_NOFOLLOW | CPM_POSIX_MISSING |
@@ -475,9 +475,11 @@ int cpm_posix_mkdir(cpm_context *c, const char *path, cpm_u32 mode) {
     r = cpm_fd_creation_mode(c, mode, &bits);
     if (!r)
       r = c->platform.make_directory(cpm_filesystem(&c->platform), node.native);
-    if (!r)
-      r = c->platform.permissions(cpm_filesystem(&c->platform), node.native,
-                                  &bits, 1);
+    if (!r) {
+      cpm_u32 inherited = 0;
+      r = c->platform.permissions(cpm_filesystem(&c->platform), node.native, &inherited, 0);
+      if (!r) { bits |= inherited & 02000; r = c->platform.permissions(cpm_filesystem(&c->platform), node.native, &bits, 1); }
+    }
   }
   cpm_posix_node_free(c, &node);
   return r;
@@ -577,7 +579,7 @@ int cpm_posix_rename(cpm_context *c, const char *source, const char *target) {
 int cpm_posix_chmod(cpm_context *c, const char *path, cpm_u32 mode) {
   cpm_posix_node node;
   int r;
-  if (mode & ~UINT32_C(0777))
+  if (mode & ~UINT32_C(07777))
     return CPM_UNSUPPORTED;
   r = cpm_posix_lookup(c, path, 0, &node);
   if (r)
@@ -591,6 +593,13 @@ int cpm_posix_chmod(cpm_context *c, const char *path, cpm_u32 mode) {
             : CPM_UNSUPPORTED;
   cpm_posix_node_free(c, &node);
   return r;
+}
+int cpm_posix_chown(cpm_context *c, const char *path, cpm_u32 uid, cpm_u32 gid, int follow) {
+  cpm_posix_node node = {0};
+  int r = cpm_posix_lookup(c, path, follow ? 0U : CPM_POSIX_NOFOLLOW, &node);
+  if (!r && !node.native) r = CPM_READ_ONLY;
+  if (!r) r = c->platform.ownership ? c->platform.ownership(cpm_filesystem(&c->platform), node.native, uid, gid) : CPM_UNSUPPORTED;
+  cpm_posix_node_free(c, &node); return r;
 }
 int cpm_posix_symlink(cpm_context *c, const char *target, const char *path) {
   cpm_posix_node node;
@@ -690,6 +699,8 @@ static int add_visible_name(cpm_posix_directory *d, const char *name,
     r = add_name(d, name, n);
   else if (r == CPM_NOT_FOUND)
     r = CPM_OK;
+  else if (r == CPM_ACCESS)
+    r = add_name(d, name, n);
   cpm_posix_node_free(d->context, &node);
   cpm_text_free(d->context, &path);
   return r;
@@ -731,6 +742,8 @@ int cpm_posix_directory_open(cpm_context *c, const char *path,
     cpm_posix_node_free(c, &node);
     return CPM_NOT_DIRECTORY;
   }
+  r = cpm_identity_access(c, &node.status, 4);
+  if (r) { cpm_posix_node_free(c, &node); return r; }
   d = c->platform.allocate(c->platform.opaque, sizeof(*d));
   if (!d) {
     cpm_posix_node_free(c, &node);
