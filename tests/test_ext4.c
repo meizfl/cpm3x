@@ -90,6 +90,43 @@ int main(int argc,char **argv)
         append_cases(&c);
         posix_cases(&c);
         {
+            int old, replacement;
+            cpm_offset zero = {0, 0}, at;
+            cpm_fd_info st;
+            char contents[5] = {0};
+            CHECK(cpm_posix_initialize(&c) == CPM_OK);
+            CHECK(cpm_fd_open(&c, "A:/live-old", CPM_FD_READ | CPM_FD_WRITE |
+                              CPM_FD_CREATE, 0600, &old) == CPM_OK);
+            CHECK(cpm_fd_write(&c, old, "old", 3, &n) == CPM_OK && n == 3);
+            CHECK(cpm_remove(&c, "A:/live-old") == CPM_BUSY);
+            CHECK(cpm_rename(&c, "A:/live-old", "A:/live-moved") == CPM_OK);
+            CHECK(cpm_fd_open(&c, "A:/live-old", CPM_FD_READ | CPM_FD_WRITE |
+                              CPM_FD_CREATE, 0600, &replacement) == CPM_OK);
+            CHECK(cpm_fd_write(&c, replacement, "new", 3, &n) == CPM_OK && n == 3);
+            CHECK(cpm_fd_close(&c, replacement) == CPM_OK);
+            CHECK(cpm_time_from_date(&date, &times[0]) == CPM_OK);
+            times[1] = times[2] = times[0];
+            CHECK(c.platform.timestamps(o, "A:/live-old", times, 1) == CPM_OK);
+            CHECK(cpm_fd_write(&c, old, "!", 1, &n) == CPM_OK && n == 1);
+            CHECK(cpm_fd_close(&c, old) == CPM_OK);
+            CHECK(c.platform.timestamps(o, "A:/live-old", loaded, 0) == CPM_OK);
+            CHECK(loaded[1].days == times[1].days && loaded[1].seconds == times[1].seconds);
+            CHECK(cpm_fd_open(&c, "A:/live-moved", CPM_FD_READ | CPM_FD_WRITE,
+                              0, &old) == CPM_OK);
+            CHECK(cpm_fd_read(&c, old, contents, 4, &n) == CPM_OK && n == 4);
+            CHECK(!memcmp(contents, "old!", 4));
+            CHECK(cpm_posix_link(&c, "/volumes/A/live-moved", "/volumes/A/live-link") == CPM_OK);
+            CHECK(cpm_remove(&c, "A:/live-moved") == CPM_OK);
+            CHECK(cpm_fd_stat(&c, old, &st) == CPM_OK && st.status.links == 1);
+            CHECK(cpm_fd_seek(&c, old, zero, 0, CPM_FD_SEEK_SET, &at) == CPM_OK);
+            CHECK(cpm_fd_read(&c, old, contents, 4, &n) == CPM_OK && n == 4);
+            CHECK(!memcmp(contents, "old!", 4));
+            CHECK(cpm_fd_close(&c, old) == CPM_OK);
+            CHECK(cpm_remove(&c, "A:/live-link") == CPM_OK);
+            CHECK(cpm_remove(&c, "A:/live-old") == CPM_OK);
+        }
+
+        {
             cpm_context other;void *directory;
             CHECK(cpm_init(&other,&c.platform)==CPM_OK);
             CHECK(cpm_mount(&other,"B","/")==CPM_OK);

@@ -109,6 +109,14 @@ and uses a typed backend rmdir operation instead of generic file removal.
 Open directory handles pin their inode; ext4 tracks them across contexts and
 returns EBUSY rather than freeing an inode still used by a directory stream.
 
+Open regular files are also registered per ext4 mount, across contexts. Native
+removal of their final directory entry returns EBUSY until persistent orphan
+tracking and crash recovery are implemented. Removing one of multiple hard
+links is supported. Close updates timestamps through the open inode, so a
+native rename followed by creation at the old name cannot redirect metadata
+updates to the replacement file. This is tested with year-2100 timestamps,
+independent e2fsck checks, and BIOS/UEFI boots on the native kernel.
+
 ## Remaining work
 
 Nonblocking I/O and other unsupported open flags still fail explicitly.

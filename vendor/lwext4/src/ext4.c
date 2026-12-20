@@ -3581,6 +3581,36 @@ void ext4_dir_entry_rewind(ext4_dir *dir)
 
 /* CPM3X extension (2026-12-18). Keep native ext4 timestamps interoperable
  * with Linux after 2038; never treat the low 32 bits as an unsigned epoch. */
+static int ext4_inode_times64(struct ext4_inode_ref *ref, int64_t times[4], bool set)
+{
+    unsigned i;
+    if (ext4_inode_get_extra_isize(&ref->fs->sb, ref->inode) < 32)
+        return ENOTSUP;
+    for (i = 0; i < 4; ++i) {
+        uint32_t low, extra;
+        int64_t signed_low;
+        uint32_t *l = NULL, *e = NULL;
+        switch (i) {
+        case 0: l = &ref->inode->access_time; e = &ref->inode->atime_extra; break;
+        case 1: l = &ref->inode->modification_time; e = &ref->inode->mtime_extra; break;
+        case 2: l = &ref->inode->change_inode_time; e = &ref->inode->ctime_extra; break;
+        default:l = &ref->inode->crtime; e = &ref->inode->crtime_extra; break;
+        }
+        if (set) {
+            low = (uint32_t)times[i];
+            signed_low = low <= INT32_MAX ? (int64_t)low : -1 - (int64_t)(UINT32_MAX - low);
+            extra = (uint32_t)((times[i] - signed_low) / INT64_C(4294967296));
+            *l = to_le32(low); *e = to_le32(extra);
+        } else {
+            low = to_le32(*l); extra = to_le32(*e);
+            signed_low = low <= INT32_MAX ? (int64_t)low : -1 - (int64_t)(UINT32_MAX - low);
+            times[i] = signed_low + (int64_t)(extra & 3) * INT64_C(4294967296);
+        }
+    }
+    ref->dirty = set;
+    return EOK;
+}
+
 int ext4_times64(const char *path, int64_t times[4], bool set)
 {
     struct ext4_mountpoint *mp = ext4_get_mount(path);
@@ -3601,29 +3631,40 @@ int ext4_times64(const char *path, int64_t times[4], bool set)
         EXT4_MP_UNLOCK(mp);
         return ENOTSUP;
     }
-    for (i = 0; i < 4; ++i) {
-        uint32_t low, extra;
-        int64_t signed_low;
-        uint32_t *l = NULL, *e = NULL;
-        switch (i) {
-        case 0: l = &ref.inode->access_time; e = &ref.inode->atime_extra; break;
-        case 1: l = &ref.inode->modification_time; e = &ref.inode->mtime_extra; break;
-        case 2: l = &ref.inode->change_inode_time; e = &ref.inode->ctime_extra; break;
-        default:l = &ref.inode->crtime; e = &ref.inode->crtime_extra; break;
-        }
-        if (set) {
-            low = (uint32_t)times[i];
-            signed_low = low <= INT32_MAX ? (int64_t)low : -1 - (int64_t)(UINT32_MAX - low);
-            extra = (uint32_t)((times[i] - signed_low) / INT64_C(4294967296));
-            *l = to_le32(low); *e = to_le32(extra);
-        } else {
-            low = to_le32(*l); extra = to_le32(*e);
-            signed_low = low <= INT32_MAX ? (int64_t)low : -1 - (int64_t)(UINT32_MAX - low);
-            times[i] = signed_low + (int64_t)(extra & 3) * INT64_C(4294967296);
-        }
+    r = ext4_inode_times64(&ref, times, set);
+    if (r != EOK) {
+        ext4_fs_put_inode_ref(&ref);
+        ext4_trans_abort(mp);
+        EXT4_MP_UNLOCK(mp);
+        return r;
     }
-    ref.dirty = set;
     r = ext4_trans_put_inode_ref(mp, &ref);
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
+
+/* Operate on the open inode: its pathname may have changed or disappeared. */
+int ext4_file_times64(ext4_file *file, int64_t times[4], bool set)
+{
+    struct ext4_mountpoint *mp = file->mp;
+    struct ext4_inode_ref ref;
+    unsigned i;
+    int r, put_r;
+    if (!mp) return EINVAL;
+    if (set && mp->fs.read_only) return EROFS;
+    if (ext4_get16(&mp->fs.sb, inode_size) < 160) return ENOTSUP;
+    if (set) for (i = 0; i < 4; ++i)
+        if (times[i] < INT32_MIN || times[i] > INT64_C(15032385535)) return EINVAL;
+    EXT4_MP_LOCK(mp);
+    r = ext4_trans_start(mp);
+    if (r != EOK) { EXT4_MP_UNLOCK(mp); return r; }
+    r = ext4_fs_get_inode_ref(&mp->fs, file->inode, &ref);
+    if (r == EOK) {
+        r = ext4_inode_times64(&ref, times, set);
+        put_r = ext4_fs_put_inode_ref(&ref);
+        if (r == EOK) r = put_r;
+    }
+    if (r == EOK) r = ext4_trans_stop(mp); else ext4_trans_abort(mp);
     EXT4_MP_UNLOCK(mp);
     return r;
 }

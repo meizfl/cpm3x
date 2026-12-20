@@ -344,6 +344,7 @@ int ext4_ftruncate(ext4_file *file, uint64_t size);
 /* CPM3X extension, 2026-12-18: sparse growth and signed epoch-aware times. */
 int ext4_file_grow(ext4_file *file, uint64_t size);
 int ext4_times64(const char *path, int64_t times[4], bool set);
+int ext4_file_times64(ext4_file *, int64_t times[4], bool set);
 int ext4_cache_resize(const char *path,uint32_t *count,bool set);
 
 /**@brief   Read data from file.

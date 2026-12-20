@@ -170,6 +170,10 @@ streams with real descriptors are implemented. The native API still uses
 Modern VFS paths use `/` as their separator; backslash is an ordinary filename
 byte. The older hosted compatibility normalizer retains its legacy behavior.
 
+The ext4 adapter updates timestamps through open inode references after native
+renames. It conservatively rejects removal of the final name of an open file
+until persistent orphan recovery is implemented; POSIX unlink remains unsupported.
+
 POSIX unlink/rename lifetime, pipes, process execution, ownership
 enforcement and thread-aware libc bindings remain unfinished. See
 [POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox

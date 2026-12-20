@@ -486,6 +486,43 @@ static int append_test(cpm_context *context) {
   if(!r) r=cpm_remove(context,"A:/Temp/AppendProbe.tmp");
   return r;
 }
+static int inode_lifetime_test(cpm_context *context) {
+  const char *old = "A:/Temp/InodeOld.tmp", *moved = "A:/Temp/InodeMoved.tmp";
+  int fd = open("/tmp/InodeOld.tmp", O_CREAT | O_EXCL | O_RDWR, 0600);
+  int replacement = -1, r = CPM_OK;
+  char text[4];
+  cpm_time times[3] = {{0, 0}}, loaded[3];
+  cpm_date date = {2100, 3, 1, 1, 2, 3};
+  void *opaque = cpm_filesystem(&context->platform);
+  if (fd < 0) return CPM_IO;
+  if (write(fd, "old", 3) != 3) r = CPM_IO;
+  if (!r && cpm_remove(context, old) != CPM_BUSY) r = CPM_CORRUPT;
+  if (!r) r = cpm_rename(context, old, moved);
+  if (!r) {
+    replacement = open("/tmp/InodeOld.tmp", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (replacement < 0) r = CPM_IO;
+  }
+  if (replacement >= 0 && close(replacement)) r = CPM_IO;
+  if (!r) r = cpm_time_from_date(&date, &times[0]);
+  times[1] = times[2] = times[0];
+  if (!r) r = context->platform.timestamps(opaque, old, times, 1);
+  if (!r && write(fd, "!", 1) != 1) r = CPM_IO;
+  if (close(fd)) r = CPM_IO;
+  if (!r) r = context->platform.timestamps(opaque, old, loaded, 0);
+  if (!r && (loaded[1].days != times[1].days || loaded[1].seconds != times[1].seconds))
+    r = CPM_CORRUPT;
+  if (!r) {
+    fd = open("/tmp/InodeMoved.tmp", O_RDONLY);
+    if (fd < 0) r = CPM_IO;
+    else {
+      if (read(fd, text, sizeof(text)) != 4 || memcmp(text, "old!", 4)) r = CPM_CORRUPT;
+      if (close(fd)) r = CPM_IO;
+    }
+  }
+  if (!r) r = cpm_remove(context, old);
+  if (!r) r = cpm_remove(context, moved);
+  return r;
+}
 static int namespace_error(const char *operation) {
   printf("POSIX probe %s failed: errno %d\n",operation,errno);return CPM_IO;
 }
@@ -642,6 +679,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = append_test(&context);
   if (!r)
     puts("CPM3X POSIX APPEND PASS: independent opens, dup and fcntl status flags");
+  if (!r)
+    r = inode_lifetime_test(&context);
+  if (!r)
+    puts("CPM3X OPEN INODE PASS: rename, replacement timestamps and live inode guard");
   if (!r)
     r = namespace_test(&context);
   if (!r)

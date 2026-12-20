@@ -14,6 +14,7 @@
 #include <string.h>
 
 struct dir_handle;
+struct file_handle;
 struct cpm_ext4 {
   cpm_platform original;
   cpm_platform *owner;
@@ -23,10 +24,12 @@ struct cpm_ext4 {
   char name[24], mount[28];
   size_t handles;
   struct dir_handle *directories;
+  struct file_handle *files;
   cpm_u32 identity;
   int read_only, journal;
 };
-typedef struct {
+typedef struct file_handle {
+  struct file_handle *next;
   ext4_file file;
   cpm_ext4 *fs;
   uint64_t position;
@@ -332,6 +335,8 @@ static int e_open(void *o, const char *path, unsigned mode, void **out) {
   h->fs = fs;
   h->mode = mode;
   h->dirty = (mode & CPM_TRUNCATE) != 0;
+  h->next = fs->files;
+  fs->files = h;
   ++fs->handles;
   *out = h;
   return CPM_OK;
@@ -475,8 +480,20 @@ static int e_close(void *o, void *file) {
   file_handle *h = file;
   cpm_ext4 *fs = o;
   int r = CPM_OK, closed;
-  if (!fs->read_only)
-    r = touch(fs, h->path, 0, h->dirty);
+  file_handle **link = &fs->files;
+  if (!fs->read_only && fs->original.clock_get) {
+    cpm_time now;
+    int64_t values[4];
+    r = fs->original.clock_get(fs->original.opaque, &now);
+    if (!r) r = status(ext4_file_times64(&h->file, values, false));
+    if (!r) {
+      values[0] = seconds(&now);
+      if (h->dirty) values[1] = values[2] = seconds(&now);
+      r = status(ext4_file_times64(&h->file, values, true));
+    }
+  }
+  while (*link && *link != h) link = &(*link)->next;
+  if (*link) *link = h->next;
   closed = status(ext4_fclose(&h->file));
   --fs->handles;
   free(h->path);
@@ -491,6 +508,15 @@ static int e_remove_kind(void *o,const char *path,int directory_only) {
     cpm_file_status st;dir_handle *h;
     r=e_path_status(o,path,&st);if(r) return r;
     for(h=fs->directories;h;h=h->next) if(h->dir.f.inode==st.inode.lo) return CPM_BUSY;
+  }
+  if (!(info.flags & CPM_INFO_DIRECTORY) && fs->files) {
+    cpm_file_status st;
+    file_handle *h;
+    r = e_path_status(o, path, &st); if (r) return r;
+    /* Until persistent orphan recovery exists, never free a live inode. */
+    if (st.links == 1)
+      for (h = fs->files; h; h = h->next)
+        if (h->file.inode == st.inode.lo) return CPM_BUSY;
   }
   p=path_for(fs,path);if(!p) return CPM_NOMEM;
   r=(info.flags&CPM_INFO_DIRECTORY)?ext4_dir_rmdir(p):ext4_fremove(p);
