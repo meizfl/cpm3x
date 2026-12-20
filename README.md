@@ -170,9 +170,11 @@ streams with real descriptors are implemented. The native API still uses
 Modern VFS paths use `/` as their separator; backslash is an ordinary filename
 byte. The older hosted compatibility normalizer retains its legacy behavior.
 
-The ext4 adapter updates timestamps through open inode references after native
-renames. It conservatively rejects removal of the final name of an open file
-until persistent orphan recovery is implemented; POSIX unlink remains unsupported.
+Unlink removes a name while open descriptors retain access until the final
+close. Journalled ext4 tracks such inodes using its standard orphan chain and
+recovers them at writable mount. Tests cover restarts and journal replay before
+home-block checkpointing. The ext4 adapter updates timestamps through open
+inode references after native renames.
 
 Anonymous pipes provide backpressure, atomic writes through PIPE_BUF,
 O_NONBLOCK, EOF/EPIPE and descriptor sharing across process contexts. The
@@ -181,7 +183,7 @@ state and filesystem context. Native probes check this through actual libc
 calls. Poll supports immediate and indefinite waits; finite timeouts and signal
 delivery remain unfinished.
 
-POSIX unlink/rename lifetime, process execution, ownership enforcement,
+Replacing rename, process execution, ownership enforcement,
 remaining libc process state and terminal support remain unfinished. See
 [POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
 has not yet been ported or executed.

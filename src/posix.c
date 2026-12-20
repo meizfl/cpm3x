@@ -526,6 +526,15 @@ int cpm_posix_rmdir(cpm_context *c, const char *path) {
   cpm_posix_node_free(c, &up);
   return r;
 }
+int cpm_posix_unlink(cpm_context *c, const char *path) {
+  cpm_posix_node node = {0};
+  int r = cpm_posix_lookup(c, path, CPM_POSIX_NOFOLLOW, &node);
+  if (!r && (node.status.mode & 0170000) == 0040000) r = CPM_IS_DIRECTORY;
+  if (!r && !node.native) r = CPM_READ_ONLY;
+  if (!r) r = cpm_vfs_unlink(c, node.native);
+  cpm_posix_node_free(c, &node);
+  return r;
+}
 int cpm_posix_chmod(cpm_context *c, const char *path, cpm_u32 mode) {
   cpm_posix_node node;
   int r;

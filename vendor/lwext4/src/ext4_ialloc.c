@@ -155,6 +155,26 @@ ext4_ialloc_verify_bitmap_csum(struct ext4_sblock *sb, struct ext4_bgroup *bg,
 #define ext4_ialloc_verify_bitmap_csum(...) true
 #endif
 
+/* CPM3X: validate orphan-chain inode references before recovery modifies them. */
+int ext4_ialloc_is_allocated(struct ext4_fs *fs, uint32_t index, bool *allocated)
+{
+    struct ext4_block_group_ref bg;
+    struct ext4_block bitmap;
+    int r, put_r;
+    if (!index || index > ext4_get32(&fs->sb, inodes_count)) return EINVAL;
+    r = ext4_fs_get_block_group_ref(fs, ext4_ialloc_get_bgid_of_inode(&fs->sb, index), &bg);
+    if (r != EOK) return r;
+    r = ext4_block_get(fs->bdev, &bitmap, ext4_bg_get_inode_bitmap(bg.block_group, &fs->sb));
+    if (r == EOK) {
+        if (!ext4_ialloc_verify_bitmap_csum(&fs->sb, bg.block_group, bitmap.data)) r = EIO;
+        else *allocated = ext4_bmap_is_bit_set(bitmap.data, ext4_ialloc_inode_to_bgidx(&fs->sb, index));
+        put_r = ext4_block_set(fs->bdev, &bitmap);
+        if (r == EOK) r = put_r;
+    }
+    put_r = ext4_fs_put_block_group_ref(&bg);
+    return r != EOK ? r : put_r;
+}
+
 int ext4_ialloc_free_inode(struct ext4_fs *fs, uint32_t index, bool is_dir)
 {
 	struct ext4_sblock *sb = &fs->sb;

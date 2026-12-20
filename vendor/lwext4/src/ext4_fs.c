@@ -70,6 +70,7 @@ int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
 	fs->bdev = bdev;
 
 	fs->read_only = read_only;
+    fs->has_error = false;
 
 	r = ext4_sb_read(fs->bdev, &fs->sb);
 	if (r != EOK)
@@ -133,7 +134,7 @@ int ext4_fs_fini(struct ext4_fs *fs)
 	ext4_assert(fs);
 
 	/*Set superblock state*/
-	ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_VALID_FS);
+	ext4_set16(&fs->sb, state, fs->has_error ? EXT4_SUPERBLOCK_STATE_ERROR_FS : EXT4_SUPERBLOCK_STATE_VALID_FS);
 
 	if (!fs->read_only)
 		return ext4_sb_write(fs->bdev, &fs->sb);

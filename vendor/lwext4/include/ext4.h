@@ -280,6 +280,11 @@ int ext4_cache_flush(const char *path);
  *
  * @return  Standard error code (EISDIR if @p path is a directory). */
 int ext4_fremove(const char *path);
+/* CPM3X: defer freeing a last-unlinked, open inode using the legacy ext4
+ * orphan chain. Requires an active journal. */
+int ext4_fremove_open(const char *path);
+int ext4_file_orphan_finish(ext4_file *);
+int ext4_orphan_recover(const char *mount_point);
 
 /**@brief   Create a hardlink for a file.
  *

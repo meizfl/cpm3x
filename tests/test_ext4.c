@@ -9,7 +9,8 @@
 #include "append_cases.h"
 #include "posix_cases.h"
 
-typedef struct { cpm_platform host; void *file; cpm_offset bytes; } image_device;
+typedef struct { cpm_platform host; void *file; cpm_offset bytes;
+    unsigned char *journal_sectors; size_t sector_bytes; int cut_checkpoint; } image_device;
 static int image_seek(image_device *d,cpm_offset sector)
 {
     if(sector.hi>0x7fffffUL) return CPM_RANGE;
@@ -34,6 +35,12 @@ static int image_read(void *o,cpm_offset sector,cpm_u32 count,void *data)
 static int image_write(void *o,cpm_offset sector,cpm_u32 count,const void *data)
 {
     image_device *d=o; size_t n,done; const unsigned char *p=data; int s;
+    if(d->cut_checkpoint) {
+        cpm_u32 i;
+        if(sector.hi || sector.lo > d->sector_bytes || count > d->sector_bytes-sector.lo) _Exit(2);
+        for(i=0; i<count; ++i)
+            if(!d->journal_sectors[sector.lo+i]) _Exit(0);
+    } /* power cut before the first home-block checkpoint */
     s=image_seek(d,sector); if(s) return s;
 #if SIZE_MAX / 512 < UINT32_MAX
     if(count>SIZE_MAX/512) return CPM_RANGE;
@@ -53,7 +60,7 @@ static int image_sync(void *o)
 }
 int main(int argc,char **argv)
 {
-    image_device image;
+    image_device image={0};
     cpm_block_device device={0};
     cpm_platform platform;
     cpm_context c;
@@ -67,7 +74,7 @@ int main(int argc,char **argv)
     cpm_u8 data[32]; size_t n,i;
     unsigned flags;
     int s,read_only;
-    CHECK(argc==3); read_only=!strcmp(argv[2],"read");
+    CHECK(argc==3 || argc==4); read_only=!strcmp(argv[2],"read");
     cpm_host_platform(&image.host);
     CHECK(image.host.open(NULL,argv[1],read_only?CPM_READ:CPM_READ|CPM_WRITE,&image.file)==CPM_OK);
     CHECK(image.host.size(NULL,image.file,&image.bytes)==CPM_OK);
@@ -85,6 +92,49 @@ int main(int argc,char **argv)
     CHECK(s==CPM_OK); o=cpm_filesystem(&platform);
     CHECK(cpm_init(&c,&platform)==CPM_OK); CHECK(cpm_mount(&c,"A","/")==CPM_OK);
     CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
+    if(!strcmp(argv[2], "orphan-journal-crash")) {
+        int fd;
+        FILE *map;
+        CHECK(argc == 4);
+        image.sector_bytes = (size_t)device.sector_count.lo;
+        image.journal_sectors = malloc(image.sector_bytes);
+        CHECK(image.journal_sectors);
+        map = fopen(argv[3], "rb"); CHECK(map);
+        CHECK(fread(image.journal_sectors, 1, image.sector_bytes, map) == image.sector_bytes);
+        CHECK(fclose(map) == 0);
+        CHECK(cpm_fd_initialize(&c) == CPM_OK);
+        CHECK(cpm_fd_open(&c, "A:/orphan-journal", CPM_FD_READ | CPM_FD_WRITE | CPM_FD_CREATE, 0600, &fd) == CPM_OK);
+        CHECK(cpm_fd_write(&c, fd, "journal orphan", 14, &n) == CPM_OK && n == 14);
+        CHECK(cpm_fd_flush(&c, fd) == CPM_OK);
+        image.cut_checkpoint = 1;
+        (void)cpm_remove(&c, "A:/orphan-journal");
+        CHECK(0); /* image_write must terminate during commit checkpoint */
+    }
+    if(!strcmp(argv[2], "orphan-crash")) {
+        int files[3]; const char *names[] = {"A:/orphan-one", "A:/orphan-two", "A:/orphan-three"};
+        CHECK(cpm_fd_initialize(&c) == CPM_OK);
+        for (i = 0; i < 3; ++i) {
+            CHECK(cpm_fd_open(&c, names[i], CPM_FD_READ | CPM_FD_WRITE | CPM_FD_CREATE, 0600, &files[i]) == CPM_OK);
+            CHECK(cpm_fd_write(&c, files[i], "orphan payload", 14, &n) == CPM_OK && n == 14);
+            CHECK(cpm_remove(&c, names[i]) == CPM_OK);
+            if (i == 1) CHECK(cpm_fd_close(&c, files[0]) == CPM_OK); /* remove non-head */
+        }
+        CHECK(cpm_fd_flush(&c, files[2]) == CPM_OK);
+        CHECK(image_sync(&image) == CPM_OK);
+        /* Deliberately skip descriptor/context/volume destruction, as after
+         * power loss. The parent test restarts against the persisted image. */
+        return 0;
+    }
+    if(!strcmp(argv[2], "orphan-recover")) {
+        CHECK(c.platform.link_info(o, "A:/orphan-one", &info) == CPM_NOT_FOUND);
+        CHECK(c.platform.link_info(o, "A:/orphan-two", &info) == CPM_NOT_FOUND);
+        CHECK(c.platform.link_info(o, "A:/orphan-three", &info) == CPM_NOT_FOUND);
+        CHECK(c.platform.link_info(o, "A:/orphan-journal", &info) == CPM_NOT_FOUND);
+        cpm_destroy(&c);
+        CHECK(cpm_ext4_unmount(fs) == CPM_OK);
+        CHECK(image.host.close(NULL, image.file) == CPM_OK);
+        return 0;
+    }
     if(!read_only) {
         fd_cases(&c);
         append_cases(&c);
@@ -98,7 +148,6 @@ int main(int argc,char **argv)
             CHECK(cpm_fd_open(&c, "A:/live-old", CPM_FD_READ | CPM_FD_WRITE |
                               CPM_FD_CREATE, 0600, &old) == CPM_OK);
             CHECK(cpm_fd_write(&c, old, "old", 3, &n) == CPM_OK && n == 3);
-            CHECK(cpm_remove(&c, "A:/live-old") == CPM_BUSY);
             CHECK(cpm_rename(&c, "A:/live-old", "A:/live-moved") == CPM_OK);
             CHECK(cpm_fd_open(&c, "A:/live-old", CPM_FD_READ | CPM_FD_WRITE |
                               CPM_FD_CREATE, 0600, &replacement) == CPM_OK);
@@ -126,6 +175,21 @@ int main(int argc,char **argv)
             CHECK(cpm_remove(&c, "A:/live-old") == CPM_OK);
         }
 
+        {
+            int a, b; size_t done; cpm_fd_info st;
+            cpm_offset zero = {0, 0}, at; char bytes[8] = {0};
+            CHECK(cpm_fd_open(&c, "A:/unlinked", CPM_FD_READ | CPM_FD_WRITE | CPM_FD_CREATE, 0600, &a) == CPM_OK);
+            CHECK(cpm_fd_write(&c, a, "alive", 5, &done) == CPM_OK && done == 5);
+            CHECK(cpm_fd_open(&c, "A:/unlinked", CPM_FD_READ | CPM_FD_WRITE, 0, &b) == CPM_OK);
+            CHECK(cpm_remove(&c, "A:/unlinked") == CPM_OK);
+            CHECK(c.platform.link_info(o, "A:/unlinked", &info) == CPM_NOT_FOUND);
+            CHECK(cpm_fd_stat(&c, a, &st) == CPM_OK && !st.status.links);
+            CHECK(cpm_fd_write(&c, a, "!", 1, &done) == CPM_OK && done == 1);
+            CHECK(cpm_fd_close(&c, a) == CPM_OK);
+            CHECK(cpm_fd_seek(&c, b, zero, 0, CPM_FD_SEEK_SET, &at) == CPM_OK);
+            CHECK(cpm_fd_read(&c, b, bytes, 8, &done) == CPM_OK && done == 6 && !memcmp(bytes, "alive!", 6));
+            CHECK(cpm_fd_close(&c, b) == CPM_OK);
+        }
         {
             cpm_context other;void *directory;
             CHECK(cpm_init(&other,&c.platform)==CPM_OK);

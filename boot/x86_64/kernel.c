@@ -503,7 +503,6 @@ static int inode_lifetime_test(cpm_context *context) {
   void *opaque = cpm_filesystem(&context->platform);
   if (fd < 0) return CPM_IO;
   if (write(fd, "old", 3) != 3) r = CPM_IO;
-  if (!r && cpm_remove(context, old) != CPM_BUSY) r = CPM_CORRUPT;
   if (!r) r = cpm_rename(context, old, moved);
   if (!r) {
     replacement = open("/tmp/InodeOld.tmp", O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -522,12 +521,14 @@ static int inode_lifetime_test(cpm_context *context) {
     fd = open("/tmp/InodeMoved.tmp", O_RDONLY);
     if (fd < 0) r = CPM_IO;
     else {
-      if (read(fd, text, sizeof(text)) != 4 || memcmp(text, "old!", 4)) r = CPM_CORRUPT;
+      struct stat st;
+      if (unlink("/tmp/InodeMoved.tmp") || stat("/tmp/InodeMoved.tmp", &st) != -1 || errno != ENOENT ||
+          fstat(fd, &st) || st.st_nlink != 0 ||
+          read(fd, text, sizeof(text)) != 4 || memcmp(text, "old!", 4)) r = CPM_CORRUPT;
       if (close(fd)) r = CPM_IO;
     }
   }
   if (!r) r = cpm_remove(context, old);
-  if (!r) r = cpm_remove(context, moved);
   return r;
 }
 static int pipe_read_fd, pipe_write_fd;
@@ -772,7 +773,7 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
   if (!r)
     r = inode_lifetime_test(&context);
   if (!r)
-    puts("CPM3X OPEN INODE PASS: rename, replacement timestamps and live inode guard");
+    puts("CPM3X OPEN INODE PASS: rename, replacement timestamps and unlink lifetime");
   if (!r)
     r = pipe_test(&context);
   if (!r)

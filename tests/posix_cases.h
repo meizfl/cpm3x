@@ -26,6 +26,53 @@ static void posix_expect(cpm_context *c, const char *path, const char *text) {
   CHECK(done == strlen(text) && !memcmp(data, text, done));
   CHECK(cpm_fd_close(c, fd) == CPM_OK);
 }
+static void unlink_cases(cpm_context *c) {
+  int a, b, alias, replacement;
+  size_t n;
+  cpm_offset zero = {0, 0}, at;
+  cpm_fd_info before, old, newer;
+  cpm_file_status st;
+  char text[16] = {0};
+  CHECK(cpm_posix_open(c, "/tmp/unlink-open", CPM_FD_READ | CPM_FD_WRITE | CPM_FD_CREATE,
+                       0600, &a) == CPM_OK);
+  CHECK(cpm_fd_write(c, a, "first", 5, &n) == CPM_OK && n == 5);
+  CHECK(cpm_posix_open(c, "/tmp/unlink-open", CPM_FD_READ | CPM_FD_WRITE, 0, &b) == CPM_OK);
+  CHECK(cpm_fd_dup(c, a, 0, 0, &alias) == CPM_OK);
+  CHECK(cpm_fd_stat(c, a, &before) == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-open") == CPM_OK);
+  CHECK(cpm_posix_stat(c, "/tmp/unlink-open", 0, &st) == CPM_NOT_FOUND);
+  CHECK(cpm_fd_stat(c, b, &old) == CPM_OK && !old.status.links);
+  CHECK(cpm_posix_open(c, "/tmp/unlink-open", CPM_FD_READ | CPM_FD_WRITE | CPM_FD_CREATE,
+                       0600, &replacement) == CPM_OK);
+  CHECK(cpm_fd_stat(c, replacement, &newer) == CPM_OK &&
+        cpm_offset_compare(before.status.inode, newer.status.inode));
+  CHECK(cpm_fd_write(c, replacement, "replacement", 11, &n) == CPM_OK && n == 11);
+  CHECK(cpm_fd_write(c, alias, "!", 1, &n) == CPM_OK && n == 1);
+  CHECK(cpm_fd_close(c, a) == CPM_OK && cpm_fd_close(c, alias) == CPM_OK);
+  CHECK(cpm_fd_read(c, b, text, sizeof(text), &n) == CPM_OK && n == 6 && !memcmp(text, "first!", 6));
+  CHECK(cpm_fd_close(c, b) == CPM_OK);
+  CHECK(cpm_fd_seek(c, replacement, zero, 0, CPM_FD_SEEK_SET, &at) == CPM_OK);
+  CHECK(cpm_fd_read(c, replacement, text, sizeof(text), &n) == CPM_OK && n == 11 && !memcmp(text, "replacement", 11));
+  CHECK(cpm_fd_close(c, replacement) == CPM_OK);
+  CHECK(cpm_posix_chmod(c, "/tmp/unlink-open", 0444) == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-open") == CPM_OK);
+  CHECK(cpm_posix_open(c, "/tmp/unlink-target", CPM_FD_WRITE | CPM_FD_CREATE, 0600, &a) == CPM_OK);
+  CHECK(cpm_fd_close(c, a) == CPM_OK);
+  CHECK(cpm_posix_symlink(c, "/tmp/unlink-target", "/tmp/unlink-link") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-link") == CPM_OK);
+  CHECK(cpm_posix_stat(c, "/tmp/unlink-target", 0, &st) == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-target/") == CPM_NOT_DIRECTORY);
+  CHECK(cpm_posix_symlink(c, "unlink-loop", "/tmp/unlink-loop") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-loop") == CPM_OK);
+  CHECK(cpm_posix_symlink(c, "/tmp", "/tmp/unlink-dir-link") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-dir-link/") == CPM_IS_DIRECTORY);
+  CHECK(cpm_posix_unlink(c, "/tmp") == CPM_IS_DIRECTORY);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-dir-link") == CPM_OK);
+  CHECK(cpm_drive_protect(c, "A", 1) == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-target") == CPM_READ_ONLY);
+  CHECK(cpm_drive_protect(c, "A", 0) == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/unlink-target") == CPM_OK);
+}
 static void posix_cases(cpm_context *c) {
   cpm_file_status a, b;
   cpm_fd_info info;
@@ -190,5 +237,6 @@ static void posix_cases(cpm_context *c) {
     posix_expect(c, "leaf", "long path");
     CHECK(cpm_posix_chdir(c, "/") == CPM_OK);
   }
+  unlink_cases(c);
   cpm_posix_destroy(c);
 }

@@ -63,6 +63,7 @@ void ext4_ialloc_set_bitmap_csum(struct ext4_sblock *sb, struct ext4_bgroup *bg,
  * @param is_dir Flag us for information whether i-node is directory or not
  */
 int ext4_ialloc_free_inode(struct ext4_fs *fs, uint32_t index, bool is_dir);
+int ext4_ialloc_is_allocated(struct ext4_fs *, uint32_t index, bool *);
 
 /**@brief I-node allocation algorithm.
  * This is more simple algorithm, than Orlov allocator used

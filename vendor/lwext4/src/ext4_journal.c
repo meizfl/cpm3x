@@ -923,7 +923,7 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 		return;
 
 	/* We need special treatment for ext4 superblock. */
-	if (tag_info->block) {
+	if (tag_info->block != EXT4_SUPERBLOCK_OFFSET / ext4_sb_get_block_size(&fs->sb)) {
 		r = ext4_block_get_noread(fs->bdev, &ext4_block, tag_info->block);
 		if (r != EOK) {
 			jbd_block_set(jbd_fs, &journal_block);
@@ -946,11 +946,12 @@ static void jbd_replay_block_tags(struct jbd_fs *jbd_fs,
 		state = ext4_get16(&fs->sb, state);
 
 		memcpy(&fs->sb,
-			journal_block.data + EXT4_SUPERBLOCK_OFFSET,
+			journal_block.data + EXT4_SUPERBLOCK_OFFSET % ext4_sb_get_block_size(&fs->sb),
 			EXT4_SUPERBLOCK_SIZE);
 
 		/* Mark system as mounted */
 		ext4_set16(&fs->sb, state, state);
+        ext4_set16(&fs->sb, mount_count, mount_count);
 		r = ext4_sb_write(fs->bdev, &fs->sb);
 		if (r != EOK)
 			return;

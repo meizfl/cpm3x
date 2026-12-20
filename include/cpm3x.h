@@ -78,6 +78,7 @@ typedef struct {
     int (*close)(void *, void *);
     int (*remove)(void *, const char *);
     int (*remove_directory)(void *, const char *);
+    int (*remove_file)(void *, const char *); /* unlink only; never directories */
     int (*rename)(void *, const char *, const char *);
     int (*info)(void *, const char *, cpm_file_info *);
     int (*make_directory)(void *, const char *);

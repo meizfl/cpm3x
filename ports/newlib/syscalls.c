@@ -701,9 +701,8 @@ int _rename_r(struct _reent *reent, const char *source,
   return -1;
 }
 int _unlink(const char *path) {
-  (void)path;
-  set_error(ENOSYS);
-  return -1;
+  int r = cpm_posix_unlink(files, path);
+  return r ? failure(r) : 0;
 }
 int _getpid(void) { return 1; }
 int _kill(int pid, int signal) {

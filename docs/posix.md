@@ -114,13 +114,42 @@ and uses a typed backend rmdir operation instead of generic file removal.
 Open directory handles pin their inode; ext4 tracks them across contexts and
 returns EBUSY rather than freeing an inode still used by a directory stream.
 
-Open regular files are also registered per ext4 mount, across contexts. Native
-removal of their final directory entry returns EBUSY until persistent orphan
-tracking and crash recovery are implemented. Removing one of multiple hard
-links is supported. Close updates timestamps through the open inode, so a
-native rename followed by creation at the old name cannot redirect metadata
-updates to the replacement file. This is tested with year-2100 timestamps,
-independent e2fsck checks, and BIOS/UEFI boots on the native kernel.
+Open regular files are registered per ext4 mount, across contexts. POSIX unlink
+uses a typed file-only backend operation: it never removes a directory and does
+not require write bits on the file itself. Legacy CP/M password policy remains
+in force; UID/GID parent-directory checks are still part of the unfinished
+ownership layer. Symlinks are removed without following the final link.
+
+Unlink immediately removes the name while independent open descriptions and
+dup aliases continue to access the inode, now reporting nlink=0. Reusing the
+name creates a different inode. The last backend close frees an unlinked inode.
+On journalled ext4 this uses the standard legacy orphan chain, s_last_orphan
+and i_dtime, with the directory entry, link count and orphan head committed in
+one transaction. Open-inode unlink on an ext4 volume without an active journal
+returns ENOSYS before modifying the name; this mode is not advertised as full
+POSIX unlink. The system formatter and acceptance images have journals.
+
+Writable mount replays the journal, validates the entire orphan chain, and
+reclaims zero-link regular inodes before exposing the volume. Validation checks
+inode ranges, allocation bits/checksums and cycles. Unsupported linked or
+nonregular orphan inodes fail the mount, preserving the dirty state for fsck;
+this is not general recovery of truncations left by every other ext4 driver.
+Read-only mounts leave orphan lists untouched. Native close updates timestamps
+through the open inode, so a rename followed by creation at the old name cannot
+redirect metadata updates to the replacement file.
+
+Tests exercise multiple opens, dup, name reuse, read-only file permissions,
+symlink loops and trailing slashes on hosted files and journalled ext4. Ext4
+restart tests leave open orphan inodes on disk, remove a non-head orphan, and
+cut execution before a committed transaction's first home-block checkpoint.
+Native recovery is checked by e2fsck on 1 KiB/4 KiB filesystems and native
+formatted images. The replay test detects the former 1 KiB superblock bug;
+a deliberately reverted build fails that test. Corrupt cyclic/reserved-inode
+chains are refused without damaging named files. These tests are not a claim
+of exhaustive storage-failure or torn-write validation.
+
+On-disk references: [ext4 orphan tracking](https://docs.kernel.org/filesystems/ext4/orphan.html)
+and [superblock layout](https://docs.kernel.org/filesystems/ext4/super.html).
 
 ## Anonymous pipes and readiness
 
@@ -170,12 +199,11 @@ pipes and console reads; it has no effect on regular-file transfers. Other
 unsupported open flags still fail explicitly.
 Newlib's generic link/unlink rename fallback is overridden: until replacing
 rename is implemented, it fails with ENOSYS without creating a second name.
-POSIX unlink lifetime, replacing rename, directory-relative *at calls, fchdir,
+Replacing rename, directory-relative *at calls, fchdir,
 readdir_r/scandir, finite poll timeouts, select, signals, fork/spawn/exec, general
 descriptor inheritance and remaining libc process state remain unfinished. In particular,
-ext4 removal while an inode is open does not yet provide POSIX unlink lifetime;
-do not infer it from hosted behavior. The native CP/M removal API is not
-advertised as POSIX unlink. POSIX UID/GID search/access checks and ownership
+unlink on nonjournalled ext4 and recovery of foreign linked-orphan truncations
+remain unsupported. POSIX UID/GID search/access checks and ownership
 mutation are also unfinished. Console descriptors use board console callbacks,
 without POSIX terminal line discipline or termios.
 

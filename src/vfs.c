@@ -928,7 +928,9 @@ static int remove_node(cpm_context *c, const char *path,int directory_only) {
   if (!v || !path)
     return CPM_INVALID;
   result = lookup(v, path, CPM_VFS_NOFOLLOW, &canonical, &r, &info);
-  if(!result && directory_only && !(info.flags&CPM_INFO_DIRECTORY)) result=CPM_NOT_DIRECTORY;
+  if(!result && directory_only > 0 && !(info.flags&CPM_INFO_DIRECTORY)) result=CPM_NOT_DIRECTORY;
+  if (!result && directory_only < 0 && (info.flags & CPM_INFO_DIRECTORY))
+    result = CPM_IS_DIRECTORY;
   if (!result && is_mount_root(v, canonical))
     result = CPM_BUSY;
   if (!result && (info.flags & CPM_INFO_DIRECTORY))
@@ -941,12 +943,15 @@ static int remove_node(cpm_context *c, const char *path,int directory_only) {
       !internal_metadata(canonical)) {
     unsigned flags = 0;
     result = cpm_attributes(c, canonical, &flags, 0);
-    if (!result && (flags & CPM_INFO_READONLY))
+    if (!result && directory_only >= 0 && (flags & CPM_INFO_READONLY))
       result = CPM_READ_ONLY;
     if (!result)
       result = cpm_authorize(c, canonical, 4);
   }
-  if(!result && directory_only)
+  if(!result && directory_only < 0)
+    result=r.backend->remove_file
+      ?r.backend->remove_file(cpm_filesystem(r.backend),r.path):CPM_UNSUPPORTED;
+  else if(!result && directory_only > 0)
     result=r.backend->remove_directory
       ?r.backend->remove_directory(cpm_filesystem(r.backend),r.path):CPM_UNSUPPORTED;
   else if (!result)
@@ -964,6 +969,10 @@ static int remove_node(cpm_context *c, const char *path,int directory_only) {
 }
 int cpm_vfs_remove(cpm_context *c,const char *path) { return remove_node(c,path,0); }
 int cpm_vfs_rmdir(cpm_context *c,const char *path) { return remove_node(c,path,1); }
+int cpm_vfs_unlink(cpm_context *c,const char *path) { return remove_node(c,path,-1); }
+static int v_unlink(void *opaque,const char *path) {
+  return cpm_vfs_unlink(((struct cpm_vfs *)opaque)->context,path);
+}
 static int v_rmdir(void *opaque,const char *path) {
   return cpm_vfs_rmdir(((struct cpm_vfs *)opaque)->context,path);
 }
@@ -1383,6 +1392,7 @@ int cpm_vfs_enable(cpm_context *c) {
   p->make_directory = v_mkdir;
   p->remove = v_remove;
   p->remove_directory = v_rmdir;
+  p->remove_file = v_unlink;
   p->rename = v_rename;
   p->directory_open = v_dir_open;
   p->directory_next = v_dir_next;

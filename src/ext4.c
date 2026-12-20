@@ -494,6 +494,17 @@ static int e_close(void *o, void *file) {
   }
   while (*link && *link != h) link = &(*link)->next;
   if (*link) *link = h->next;
+  if (!fs->read_only) {
+    file_handle *other;
+    struct ext4_file_status st;
+    for (other = fs->files; other; other = other->next)
+      if (other->file.inode == h->file.inode) break;
+    if (!other) {
+      int cleanup = ext4_file_status(&h->file, &st);
+      if (!cleanup && !st.links) cleanup = ext4_file_orphan_finish(&h->file);
+      if (!r) r = status(cleanup);
+    }
+  }
   closed = status(ext4_fclose(&h->file));
   --fs->handles;
   free(h->path);
@@ -501,9 +512,10 @@ static int e_close(void *o, void *file) {
   return r ? r : closed;
 }
 static int e_remove_kind(void *o,const char *path,int directory_only) {
-  cpm_ext4 *fs=o;cpm_file_info info={0};char *p;int r=e_info(o,path,&info);
+  cpm_ext4 *fs=o;cpm_file_info info={0};char *p;int keep_open=0,r=e_info(o,path,&info);
   if(r) return r;
-  if(directory_only && !(info.flags&CPM_INFO_DIRECTORY)) return CPM_NOT_DIRECTORY;
+  if(directory_only > 0 && !(info.flags&CPM_INFO_DIRECTORY)) return CPM_NOT_DIRECTORY;
+  if(directory_only < 0 && (info.flags&CPM_INFO_DIRECTORY)) return CPM_IS_DIRECTORY;
   if((info.flags&CPM_INFO_DIRECTORY) && fs->directories) {
     cpm_file_status st;dir_handle *h;
     r=e_path_status(o,path,&st);if(r) return r;
@@ -513,17 +525,18 @@ static int e_remove_kind(void *o,const char *path,int directory_only) {
     cpm_file_status st;
     file_handle *h;
     r = e_path_status(o, path, &st); if (r) return r;
-    /* Until persistent orphan recovery exists, never free a live inode. */
     if (st.links == 1)
       for (h = fs->files; h; h = h->next)
-        if (h->file.inode == st.inode.lo) return CPM_BUSY;
+        if (h->file.inode == st.inode.lo) { keep_open = 1; break; }
   }
   p=path_for(fs,path);if(!p) return CPM_NOMEM;
-  r=(info.flags&CPM_INFO_DIRECTORY)?ext4_dir_rmdir(p):ext4_fremove(p);
+  r=(info.flags&CPM_INFO_DIRECTORY)?ext4_dir_rmdir(p):
+      keep_open?ext4_fremove_open(p):ext4_fremove(p);
   free(p);return status(r);
 }
 static int e_remove(void *o,const char *path) { return e_remove_kind(o,path,0); }
 static int e_rmdir(void *o,const char *path) { return e_remove_kind(o,path,1); }
+static int e_unlink(void *o,const char *path) { return e_remove_kind(o,path,-1); }
 static int e_rename(void *o, const char *from, const char *to) {
   char *a = path_for(o, from), *b = path_for(o, to);
   int r;
@@ -858,8 +871,10 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
       if (!r)
         fs->journal = 1;
     }
+    if (!r) r = ext4_orphan_recover(fs->mount);
   }
   if (r) {
+    if (fs->journal) ext4_journal_stop(fs->mount);
     if (mounted)
       ext4_umount(fs->mount);
     if (registered)
@@ -881,6 +896,7 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->close = e_close;
   p->remove = e_remove;
   p->remove_directory = e_rmdir;
+  p->remove_file = e_unlink;
   p->rename = e_rename;
   p->info = e_info;
   p->link_info = e_info;

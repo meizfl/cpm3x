@@ -55,6 +55,7 @@ extern "C" {
 
 struct ext4_fs {
 	bool read_only;
+    bool has_error; /* preserve dirty state after failed orphan recovery */
 
 	struct ext4_blockdev *bdev;
 	struct ext4_sblock sb;

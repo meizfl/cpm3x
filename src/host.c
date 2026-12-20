@@ -453,6 +453,15 @@ static int h_timestamps(void *o,const char *path,cpm_time times[3],int set)
 }
 static int h_remove(void *o,const char *p)
 { (void)o; return remove(p)==0 ? CPM_OK:host_error(errno); }
+static int h_unlink(void *opaque, const char *path)
+{
+    (void)opaque;
+#ifdef _WIN32
+    return _unlink(path)==0?CPM_OK:host_error(errno);
+#else
+    return unlink(path)==0?CPM_OK:host_error(errno);
+#endif
+}
 static int h_rmdir(void *opaque,const char *path)
 {
     (void)opaque;
@@ -754,7 +763,7 @@ void cpm_host_platform(cpm_platform *p)
     p->allocate=h_alloc; p->resize=h_resize; p->release=h_free;
     p->console_read=h_input; p->console_write=h_output;
     p->open=h_open; p->read=h_read; p->write=h_write; p->append=h_append; p->file_flags=h_file_flags; p->seek=h_seek;
-    p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->rename=h_rename;
+    p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->remove_file=h_unlink; p->rename=h_rename;
     p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;
     p->directory_open=h_dir_open; p->directory_next=h_dir_next; p->directory_close=h_dir_close; p->directory_rewind=h_dir_rewind; p->directory_status=h_dir_status;

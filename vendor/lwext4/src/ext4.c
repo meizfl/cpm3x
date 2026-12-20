@@ -47,6 +47,7 @@
 #include <ext4_fs.h>
 #include <ext4_dir.h>
 #include <ext4_inode.h>
+#include <ext4_ialloc.h>
 #include <ext4_super.h>
 #include <ext4_block_group.h>
 #include <ext4_dir_idx.h>
@@ -1483,7 +1484,119 @@ int ext4_cache_flush(const char *path)
 	return ret;
 }
 
-int ext4_fremove(const char *path)
+/* CPM3X legacy ext4 orphan chain. Only zero-link inodes are reclaimed;
+ * linked inodes left by another implementation's truncate require fsck. */
+static int ext4_orphan_next(struct ext4_mountpoint *mp, uint32_t index, uint32_t *next)
+{
+    struct ext4_inode_ref ref;
+    bool allocated;
+    int r, put_r;
+    if (index < ext4_get32(&mp->fs.sb, first_inode) ||
+        index > ext4_get32(&mp->fs.sb, inodes_count)) return EIO;
+    r = ext4_ialloc_is_allocated(&mp->fs, index, &allocated);
+    if (r != EOK) return r;
+    if (!allocated) return EIO;
+    r = ext4_fs_get_inode_ref(&mp->fs, index, &ref);
+    if (r != EOK) return r;
+    if (ext4_inode_get_links_cnt(ref.inode)) r = ENOTSUP;
+    else if (!ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_FILE)) r = ENOTSUP;
+    else {
+        *next = ext4_inode_get_del_time(ref.inode);
+        if (*next && (*next < ext4_get32(&mp->fs.sb, first_inode) ||
+                      *next > ext4_get32(&mp->fs.sb, inodes_count))) r = EIO;
+    }
+    put_r = ext4_fs_put_inode_ref(&ref);
+    return r != EOK ? r : put_r;
+}
+static int ext4_orphan_validate(struct ext4_mountpoint *mp)
+{
+    uint32_t slow = ext4_get32(&mp->fs.sb, last_orphan), fast = slow;
+    int r;
+    while (fast) {
+        r = ext4_orphan_next(mp, fast, &fast);
+        if (r != EOK || !fast) return r;
+        r = ext4_orphan_next(mp, fast, &fast);
+        if (r != EOK) return r;
+        r = ext4_orphan_next(mp, slow, &slow);
+        if (r != EOK) return r;
+        if (fast && fast == slow) return EIO;
+    }
+    return EOK;
+}
+static int ext4_orphan_finish_locked(struct ext4_mountpoint *mp, uint32_t index)
+{
+    struct ext4_inode_ref child, previous;
+    uint32_t cursor = ext4_get32(&mp->fs.sb, last_orphan), prev = 0, next = 0;
+    uint32_t saved_head = cursor;
+    bool has_previous = false;
+    int r, put_r;
+    while (cursor && cursor != index) {
+        prev = cursor;
+        r = ext4_orphan_next(mp, cursor, &cursor);
+        if (r != EOK) return r;
+    }
+    if (!cursor) return ENOENT;
+    /* Keep the inode on the durable list throughout large chunked truncates. */
+    r = ext4_trunc_inode(mp, index, 0);
+    if (r != EOK) return r;
+    r = ext4_trans_start(mp);
+    if (r != EOK) return r;
+    r = ext4_fs_get_inode_ref(&mp->fs, index, &child);
+    if (r != EOK) goto abort;
+    next = ext4_inode_get_del_time(child.inode);
+    if (prev) {
+        r = ext4_fs_get_inode_ref(&mp->fs, prev, &previous);
+        if (r != EOK) goto put_child;
+        has_previous = true;
+        ext4_inode_set_del_time(previous.inode, next);
+        previous.dirty = true;
+    } else ext4_set32(&mp->fs.sb, last_orphan, next);
+    ext4_inode_set_del_time(child.inode, UINT32_MAX);
+    child.dirty = true;
+    r = ext4_fs_free_inode(&child);
+    if (has_previous) {
+        put_r = ext4_fs_put_inode_ref(&previous);
+        if (r == EOK) r = put_r;
+    }
+put_child:
+    put_r = ext4_fs_put_inode_ref(&child);
+    if (r == EOK) r = put_r;
+    if (r == EOK) r = ext4_sb_write_transaction(mp->fs.bdev, &mp->fs.sb);
+    if (r == EOK) return ext4_trans_stop(mp);
+abort:
+    ext4_set32(&mp->fs.sb, last_orphan, saved_head);
+    ext4_trans_abort(mp);
+    return r;
+}
+int ext4_file_orphan_finish(ext4_file *file)
+{
+    struct ext4_mountpoint *mp = file->mp;
+    int r;
+    if (!mp) return EINVAL;
+    if (mp->fs.read_only) return EROFS;
+    EXT4_MP_LOCK(mp);
+    r = ext4_orphan_validate(mp);
+    if (r == EOK) r = ext4_orphan_finish_locked(mp, file->inode);
+    if (r != EOK) mp->fs.has_error = true;
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
+int ext4_orphan_recover(const char *mount_point)
+{
+    struct ext4_mountpoint *mp = ext4_get_mount(mount_point);
+    int r;
+    if (!mp) return ENOENT;
+    if (mp->fs.read_only) return EROFS;
+    EXT4_MP_LOCK(mp);
+    r = ext4_orphan_validate(mp);
+    while (r == EOK && ext4_get32(&mp->fs.sb, last_orphan))
+        r = ext4_orphan_finish_locked(mp, ext4_get32(&mp->fs.sb, last_orphan));
+    if (r != EOK) mp->fs.has_error = true;
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
+
+static int ext4_fremove_keep(const char *path, bool keep_open)
 {
 	ext4_file f;
 	uint32_t parent_inode;
@@ -1492,6 +1605,8 @@ int ext4_fremove(const char *path)
 	bool is_goal;
 	int r;
 	int len;
+    uint32_t saved_head = 0;
+    bool orphan = false;
 	struct ext4_inode_ref child;
 	struct ext4_inode_ref parent;
 	struct ext4_mountpoint *mp = ext4_get_mount(path);
@@ -1501,6 +1616,7 @@ int ext4_fremove(const char *path)
 
 	if (mp->fs.read_only)
 		return EROFS;
+    if (keep_open && !mp->fs.jbd_journal) return ENOTSUP;
 
 	EXT4_MP_LOCK(mp);
 	r = ext4_generic_open2(&f, path, O_RDONLY, EXT4_DE_UNKNOWN,
@@ -1512,7 +1628,8 @@ int ext4_fremove(const char *path)
 
 	child_inode = f.inode;
 	ext4_fclose(&f);
-	ext4_trans_start(mp);
+    r = ext4_trans_start(mp);
+    if (r != EOK) { EXT4_MP_UNLOCK(mp); return r; }
 
 	/*Load parent*/
 	r = ext4_fs_get_inode_ref(&mp->fs, parent_inode, &parent);
@@ -1541,7 +1658,17 @@ int ext4_fremove(const char *path)
 	}
 
 	/*Link count will be zero, the inode should be freed. */
-	if (ext4_inode_get_links_cnt(child.inode) == 1) {
+    saved_head = ext4_get32(&mp->fs.sb, last_orphan);
+    orphan = keep_open && ext4_inode_get_links_cnt(child.inode) == 1;
+    if (orphan) {
+        if (!ext4_inode_is_type(&mp->fs.sb, child.inode, EXT4_INODE_MODE_FILE)) {
+            r = ENOTSUP; goto Finish;
+        }
+        ext4_inode_set_del_time(child.inode, saved_head);
+        child.dirty = true;
+        ext4_set32(&mp->fs.sb, last_orphan, child.index);
+    }
+	if (!orphan && ext4_inode_get_links_cnt(child.inode) == 1) {
 		ext4_block_cache_write_back(mp->fs.bdev, 1);
 		r = ext4_trunc_inode(mp, child.index, 0);
 		ext4_block_cache_write_back(mp->fs.bdev, 0);
@@ -1565,7 +1692,7 @@ int ext4_fremove(const char *path)
 		goto Finish;
 
 	/*Link count is zero, the inode should be freed. */
-	if (!ext4_inode_get_links_cnt(child.inode)) {
+	if (!orphan && !ext4_inode_get_links_cnt(child.inode)) {
 		ext4_inode_set_del_time(child.inode, -1L);
 
 		r = ext4_fs_free_inode(&child);
@@ -1574,19 +1701,24 @@ int ext4_fremove(const char *path)
 	}
 
 Finish:
-	ext4_fs_put_inode_ref(&child);
-	ext4_fs_put_inode_ref(&parent);
-
-	if (r != EOK)
-		ext4_trans_abort(mp);
-	else
-		ext4_trans_stop(mp);
-
-	EXT4_MP_UNLOCK(mp);
-	return r;
+    {
+        int put_r = ext4_fs_put_inode_ref(&child);
+        if (r == EOK) r = put_r;
+        put_r = ext4_fs_put_inode_ref(&parent);
+        if (r == EOK) r = put_r;
+    }
+    if (r == EOK && orphan) r = ext4_sb_write_transaction(mp->fs.bdev, &mp->fs.sb);
+    if (r != EOK) {
+        if (orphan) ext4_set32(&mp->fs.sb, last_orphan, saved_head);
+        ext4_trans_abort(mp);
+    } else r = ext4_trans_stop(mp);
+    EXT4_MP_UNLOCK(mp);
+    return r;
 }
+int ext4_fremove(const char *path) { return ext4_fremove_keep(path, false); }
+int ext4_fremove_open(const char *path) { return ext4_fremove_keep(path, true); }
 
-/* CPM3X: remove one empty directory, never recurse into its contents. */
+
 int ext4_dir_rmdir(const char *path)
 {
     struct ext4_mountpoint *mp = ext4_get_mount(path);

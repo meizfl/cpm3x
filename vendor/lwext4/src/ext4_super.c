@@ -47,6 +47,9 @@
 
 #include <ext4_super.h>
 #include <ext4_crc32.h>
+#include <ext4_blockdev.h>
+#include <ext4_trans.h>
+#include <string.h>
 
 uint32_t ext4_block_group_cnt(struct ext4_sblock *s)
 {
@@ -120,6 +123,24 @@ int ext4_sb_write(struct ext4_blockdev *bdev, struct ext4_sblock *s)
 	ext4_sb_set_csum(s);
 	return ext4_block_writebytes(bdev, EXT4_SUPERBLOCK_OFFSET, s,
 				     EXT4_SUPERBLOCK_SIZE);
+}
+
+/* CPM3X: keep orphan-head changes in the same journal transaction as the
+ * directory entry and inode link count. The superblock is at block 1 for
+ * 1 KiB filesystems and at offset 1024 in block 0 for larger blocks. */
+int ext4_sb_write_transaction(struct ext4_blockdev *bdev, struct ext4_sblock *s)
+{
+    struct ext4_block block;
+    uint32_t size = ext4_sb_get_block_size(s);
+    uint32_t offset = EXT4_SUPERBLOCK_OFFSET % size;
+    int r, put_r;
+    r = ext4_trans_block_get(bdev, &block, EXT4_SUPERBLOCK_OFFSET / size);
+    if (r != EOK) return r;
+    ext4_sb_set_csum(s);
+    memcpy(block.data + offset, s, EXT4_SUPERBLOCK_SIZE);
+    r = ext4_trans_set_block_dirty(block.buf);
+    put_r = ext4_block_set(bdev, &block);
+    return r != EOK ? r : put_r;
 }
 
 int ext4_sb_read(struct ext4_blockdev *bdev, struct ext4_sblock *s)

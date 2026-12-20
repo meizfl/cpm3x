@@ -28,6 +28,7 @@ int cpm_posix_chdir(cpm_context *, const char *);
 int cpm_posix_getcwd(cpm_context *, char **);
 int cpm_posix_mkdir(cpm_context *, const char *, cpm_u32);
 int cpm_posix_rmdir(cpm_context *, const char *);
+int cpm_posix_unlink(cpm_context *, const char *);
 int cpm_posix_chmod(cpm_context *, const char *, cpm_u32);
 int cpm_posix_symlink(cpm_context *, const char *, const char *);
 int cpm_posix_readlink(cpm_context *, const char *, char **);
