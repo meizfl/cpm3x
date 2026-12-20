@@ -210,7 +210,11 @@ typedef	__uint32_t	__socklen_t;
 #endif
 
 typedef	int		__nl_item;
+#if defined(__CPM3X__)
+typedef __uint32_t __nlink_t;
+#else
 typedef	unsigned short	__nlink_t;
+#endif
 typedef	long		__suseconds_t;	/* microseconds (signed) */
 typedef	unsigned long	__useconds_t;	/* microseconds (unsigned) */
 

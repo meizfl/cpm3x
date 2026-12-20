@@ -150,6 +150,19 @@ development. Path-based hosted backends and process roots are not an OS security
 sandbox. After POSIX is complete, BusyBox will be cross-compiled for the CPM3X
 ABI and tested on the native kernel.
 
+## POSIX descriptor foundation
+
+A context-owned descriptor layer now provides file open/close, shared offsets
+for `dup`/`dup2`, close-on-exec flags, umask, inode status, truncation and 64-bit
+seeks through VFS. The native kernel connects target-newlib file calls and stdio
+to this layer and tests them on ext4 during boot. The target ABI uses 64-bit
+inode/device identities and 32-bit UID/GID values.
+
+Paths are still native (`A:/...`). POSIX aliases, append mode, directory
+streams, pipes, process execution, ownership enforcement and thread-aware libc
+bindings remain unfinished. See [POSIX progress](docs/posix.md) for the exact
+contract and limitations. BusyBox has not yet been ported or executed.
+
 ## Time beyond 2038
 
 Core time consists of `int32_t days` since 1970-01-01 and `uint32_t seconds`

@@ -621,6 +621,13 @@ static int v_size(void *opaque, void *file, cpm_offset *size) {
              ? h->backend->size(cpm_filesystem(h->backend), h->native, size)
              : CPM_UNSUPPORTED;
 }
+static int v_file_status(void *opaque, void *file, cpm_file_status *out) {
+  handle *h = valid(opaque, file, 0);
+  if (!h || !out) return CPM_INVALID;
+  return h->backend->file_status
+             ? h->backend->file_status(cpm_filesystem(h->backend), h->native, out)
+             : CPM_UNSUPPORTED;
+}
 static int v_close(void *opaque, void *file) {
   handle *h = valid(opaque, file, 0);
   return h ? close_handle(opaque, h) : CPM_INVALID;
@@ -1296,6 +1303,7 @@ int cpm_vfs_enable(cpm_context *c) {
   p->write = v_write;
   p->seek = v_seek;
   p->size = v_size;
+  p->file_status = v_file_status;
   p->close = v_close;
   p->info = v_info;
   p->link_info = v_link_info;

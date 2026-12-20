@@ -5,6 +5,7 @@
 #include "check.h"
 #include <string.h>
 #include <stdlib.h>
+#include "fd_cases.h"
 
 typedef struct { cpm_platform host; void *file; cpm_offset bytes; } image_device;
 static int image_seek(image_device *d,cpm_offset sector)
@@ -83,6 +84,7 @@ int main(int argc,char **argv)
     CHECK(cpm_init(&c,&platform)==CPM_OK); CHECK(cpm_mount(&c,"A","/")==CPM_OK);
     CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
     if(!read_only) {
+        fd_cases(&c);
         CHECK(c.platform.make_directory(o,"/docs")==CPM_OK);
         s=cpm_open(&c,"docs/message.txt",CPM_READ|CPM_WRITE|CPM_CREATE,&file);
         if(s) fprintf(stderr,"open new message: %d %s\n",s,cpm_error_string(s));

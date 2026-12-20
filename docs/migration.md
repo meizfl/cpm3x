@@ -47,3 +47,9 @@ target-newlib и собственный x86_64 GRUB BIOS/UEFI ISO. Многоп�
 наш target libc/sysroot, затем выполнить файловые applets и shell с
 перенаправлениями, pipes и процессами внутри самостоятельного ядра в QEMU.
 Linux BusyBox, исполняемый хостом, не считается портом или успешной приёмкой.
+
+Этап файловых дескрипторов: таблица на контекст, общие open descriptions для
+dup/dup2, независимые offsets для open, CLOEXEC, umask, seek/truncate, реальные
+inode metadata и подключение target-newlib stdio к VFS/ext4. Уточнённые границы
+этого этапа и оставшиеся POSIX-вызовы описаны в `posix.md`. Глобальная libc binding
+пока не заменяет контекст процесса при переключении планировщика.

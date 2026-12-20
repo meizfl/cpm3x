@@ -21,6 +21,7 @@ struct cpm_ext4 {
   struct ext4_blockdev_iface interface;
   char name[24], mount[28];
   size_t handles;
+  cpm_u32 identity;
   int read_only, journal;
 };
 typedef struct {
@@ -331,6 +332,9 @@ static int e_read(void *o, void *file, void *data, size_t n, size_t *done) {
   *done = 0;
   if (!(h->mode & CPM_READ))
     return CPM_ACCESS;
+  r = ext4_file_refresh(&h->file);
+  if (r)
+    return status(r);
   if (h->position >= ext4_fsize(&h->file))
     return CPM_OK;
   r = ext4_fseek(&h->file, (int64_t)h->position, SEEK_SET);
@@ -347,6 +351,9 @@ static int e_write(void *o, void *file, const void *data, size_t n,
   *done = 0;
   if (!(h->mode & CPM_WRITE))
     return CPM_ACCESS;
+  r = ext4_file_refresh(&h->file);
+  if (r)
+    return status(r);
   if (h->position > INT64_MAX || n > (uint64_t)INT64_MAX - h->position)
     return CPM_RANGE;
   if (h->position > ext4_fsize(&h->file))
@@ -371,14 +378,38 @@ static int e_seek(void *o, void *file, cpm_offset position) {
 static int e_size(void *o, void *file, cpm_offset *out) {
   file_handle *h = file;
   (void)o;
+  int r = ext4_file_refresh(&h->file);
+  if (r)
+    return status(r);
   *out = narrow(ext4_fsize(&h->file));
   return CPM_OK;
+}
+static int e_file_status(void *o, void *file, cpm_file_status *out) {
+  file_handle *h = file;
+  struct ext4_file_status native;
+  int r;
+  (void)o;
+  r = status(ext4_file_status(&h->file, &native));
+  if (r) return r;
+  *out = (cpm_file_status){0};
+  out->size = narrow(native.size);out->blocks = narrow(native.blocks);
+  out->inode.lo = h->file.inode;
+  out->device.lo = h->fs->identity;
+  out->mode = native.mode;out->links = native.links;
+  out->uid = native.uid;out->gid = native.gid;out->block_size = native.block_size;
+  r = split_time(native.times[0], &out->accessed);
+  if (!r) r = split_time(native.times[1], &out->modified);
+  if (!r) r = split_time(native.times[2], &out->changed);
+  return r;
 }
 static int e_truncate(void *o, void *file, cpm_offset size) {
   file_handle *h = file;
   uint64_t n = wide(size);
   int r;
   (void)o;
+  r = ext4_file_refresh(&h->file);
+  if (r)
+    return status(r);
   r = n > ext4_fsize(&h->file) ? ext4_file_grow(&h->file, n)
                                : ext4_ftruncate(&h->file, n);
   if (!r)
@@ -704,8 +735,9 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   fs->interface.p_user = fs;
   fs->block.bdif = &fs->interface;
   fs->block.part_size = count * device->sector_size;
+  fs->identity = next_device++;
   (void)snprintf(fs->name, sizeof(fs->name), "cpm%08lx",
-                 (unsigned long)next_device++);
+                 (unsigned long)fs->identity);
   (void)snprintf(fs->mount, sizeof(fs->mount), "/%s/", fs->name);
   r = ext4_device_register(&fs->block, fs->name);
   if (!r) {
@@ -743,6 +775,7 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->write = e_write;
   p->seek = e_seek;
   p->size = e_size;
+  p->file_status = e_file_status;
   p->close = e_close;
   p->remove = e_remove;
   p->rename = e_rename;

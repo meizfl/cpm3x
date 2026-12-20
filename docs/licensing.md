@@ -17,3 +17,9 @@ all linked components. Dependency archives/revisions are recorded separately.
 - mtools: retained upstream GPL and per-file notices.
 - DejaVu Sans Mono boot font: retained Bitstream/DejaVu/Arev notices in
   vendor/console-font/LICENSE; this asset is not relicensed as project code.
+
+Local lwext4 changes include checked sparse-placement hints, refreshing open
+inode sizes and querying open-inode metadata. Newlib has CPM3X-only ABI types
+for descriptor counts, inode/device identities and ownership fields. Upstream
+file notices are retained; dependency archive hashes identify the original
+archives, not these locally modified trees.

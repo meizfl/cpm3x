@@ -96,3 +96,10 @@ CPM3X**: прочитаны year=00, century=20. У EDK2 существует н
 
 Работающий ISO — проверенный этап разработки, а не заявление о полном переносе
 CP/M, POSIX, GCC, современной многопользовательской защиты или всех платформ.
+
+Файловый probe target-newlib выполняет open/read/write, dup с общим offset,
+fcntl CLOEXEC, sparse seek/write >4 GiB, fstat с реальными inode metadata,
+ftruncate/fsync и stdio над ext4. Проверяется errno прямых вызовов и смещение
+часов контекста через gettimeofday. Подробные границы — в `posix.md`.
+Сборка ядра сверяет fingerprint ABI-заголовков установленного sysroot и при
+необходимости пересобирает target-newlib; inode/dev_t имеют 64 бита, UID/GID — 32.

@@ -184,6 +184,9 @@ static int h_open(void *o,const char *path,unsigned mode,void **result)
     fm=(mode&CPM_WRITE) ? ((mode&CPM_READ) ? "r+b":"wb"):"rb";
     f=host_fdopen(fd,fm);
     if(!f) { e=errno; host_close(fd); return host_error(e); }
+    /* VFS handles are open descriptions, not user stdio streams. Completed
+     * writes must be visible to independent opens and inode metadata calls. */
+    if(setvbuf(f,NULL,_IONBF,0)) { fclose(f); return CPM_IO; }
     *result=f; return CPM_OK;
 }
 static int h_read(void *o,void *f,void *p,size_t n,size_t *done)
@@ -332,6 +335,31 @@ static int h_time_split(int64_t value,cpm_time *out)
     if(days<INT32_MIN || days>INT32_MAX) return CPM_RANGE;
     out->days=(int32_t)days; out->seconds=(cpm_u32)seconds;
     return cpm_time_to_date(out,&check) ? CPM_RANGE:CPM_OK;
+}
+static cpm_offset h_wide(uint64_t value)
+{
+    cpm_offset result={(cpm_u32)(value>>32),(cpm_u32)value}; return result;
+}
+static int h_file_status(void *opaque,void *file,cpm_file_status *out)
+{
+#ifdef _WIN32
+    (void)opaque;(void)file;(void)out;return CPM_UNSUPPORTED;
+#else
+    struct stat st;int r;(void)opaque;
+    if(fflush(file) || fstat(host_fileno(file),&st)) return host_error(errno);
+    if(st.st_size<0 || st.st_blocks<0 || (uint64_t)st.st_nlink>UINT32_MAX ||
+       st.st_blksize<0 || (uint64_t)st.st_blksize>UINT32_MAX) return CPM_RANGE;
+    *out=(cpm_file_status){0};
+    out->size=h_wide((uint64_t)st.st_size);out->inode=h_wide((uint64_t)st.st_ino);
+    out->device=h_wide((uint64_t)st.st_dev);out->blocks=h_wide((uint64_t)st.st_blocks);
+    out->mode=(cpm_u32)st.st_mode;out->links=(cpm_u32)st.st_nlink;
+    out->uid=(cpm_u32)st.st_uid;out->gid=(cpm_u32)st.st_gid;
+    out->block_size=(cpm_u32)st.st_blksize;
+    r=h_time_split((int64_t)st.st_atime,&out->accessed);
+    if(!r) r=h_time_split((int64_t)st.st_mtime,&out->modified);
+    if(!r) r=h_time_split((int64_t)st.st_ctime,&out->changed);
+    return r;
+#endif
 }
 static int h_timestamps(void *o,const char *path,cpm_time times[3],int set)
 {
@@ -639,7 +667,7 @@ void cpm_host_platform(cpm_platform *p)
     p->allocate=h_alloc; p->resize=h_resize; p->release=h_free;
     p->console_read=h_input; p->console_write=h_output;
     p->open=h_open; p->read=h_read; p->write=h_write; p->seek=h_seek;
-    p->size=h_size; p->close=h_close; p->remove=h_remove; p->rename=h_rename;
+    p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->rename=h_rename;
     p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;
     p->directory_open=h_dir_open; p->directory_next=h_dir_next; p->directory_close=h_dir_close;

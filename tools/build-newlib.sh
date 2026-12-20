@@ -28,3 +28,5 @@ if [ ! -f Makefile ]; then
 fi
 make -j"${JOBS:-4}" all-target-newlib
 make install-target-newlib
+
+sh "$project/tools/newlib-abi.sh" > "$output/sysroot/cpm3x-newlib-abi"

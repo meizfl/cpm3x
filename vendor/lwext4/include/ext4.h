@@ -391,6 +391,14 @@ uint64_t ext4_ftell(ext4_file *file);
  *
  * @return  File size. */
 uint64_t ext4_fsize(ext4_file *file);
+/* CPM3X: refresh cached inode size without changing the open position. */
+int ext4_file_refresh(ext4_file *file);
+struct ext4_file_status {
+    uint64_t size, blocks;
+    uint32_t mode, links, uid, gid, block_size;
+    int64_t times[3]; /* access, modification, inode change */
+};
+int ext4_file_status(ext4_file *, struct ext4_file_status *);
 
 
 /**@brief Get inode of file/directory/link.

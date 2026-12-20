@@ -2127,6 +2127,62 @@ uint64_t ext4_ftell(ext4_file *file)
 	return file->fpos;
 }
 
+/* CPM3X: independently opened handles must observe changes to their inode. */
+int ext4_file_refresh(ext4_file *file)
+{
+    struct ext4_inode_ref ref;
+    int r;
+    if (!file || !file->mp) return EINVAL;
+    EXT4_MP_LOCK(file->mp);
+    r = ext4_fs_get_inode_ref(&file->mp->fs, file->inode, &ref);
+    if (r == EOK) {
+        file->fsize = ext4_inode_get_size(&file->mp->fs.sb, ref.inode);
+        r = ext4_fs_put_inode_ref(&ref);
+    }
+    EXT4_MP_UNLOCK(file->mp);
+    return r;
+}
+
+/* CPM3X: query the open inode, independently of its directory entry. */
+int ext4_file_status(ext4_file *file, struct ext4_file_status *out)
+{
+    struct ext4_inode_ref ref;
+    struct ext4_sblock *sb;
+    uint32_t low[3], extra[3] = {0, 0, 0};
+    int r;
+    unsigned i;
+    if (!file || !file->mp || !out) return EINVAL;
+    EXT4_MP_LOCK(file->mp);
+    sb = &file->mp->fs.sb;
+    r = ext4_fs_get_inode_ref(&file->mp->fs, file->inode, &ref);
+    if (r != EOK) goto done;
+    out->size = ext4_inode_get_size(sb, ref.inode);
+    out->blocks = ext4_inode_get_blocks_count(sb, ref.inode);
+    out->mode = ext4_inode_get_mode(sb, ref.inode);
+    out->links = ext4_inode_get_links_cnt(ref.inode);
+    out->uid = ext4_inode_get_uid(ref.inode);
+    out->gid = ext4_inode_get_gid(ref.inode);
+    out->block_size = ext4_sb_get_block_size(sb);
+    low[0] = to_le32(ref.inode->access_time);
+    low[1] = to_le32(ref.inode->modification_time);
+    low[2] = to_le32(ref.inode->change_inode_time);
+    if (ext4_get16(sb, inode_size) >= 160 &&
+        to_le16(ref.inode->extra_isize) >= 24) {
+        extra[0] = to_le32(ref.inode->atime_extra);
+        extra[1] = to_le32(ref.inode->mtime_extra);
+        extra[2] = to_le32(ref.inode->ctime_extra);
+    }
+    for (i = 0; i < 3; ++i) {
+        int64_t signed_low = low[i] <= INT32_MAX ? (int64_t)low[i]
+                              : -1 - (int64_t)(UINT32_MAX - low[i]);
+        out->times[i] = signed_low + (int64_t)(extra[i] & 3) * INT64_C(4294967296);
+    }
+    r = ext4_fs_put_inode_ref(&ref);
+done:
+    EXT4_MP_UNLOCK(file->mp);
+    return r;
+}
+
 uint64_t ext4_fsize(ext4_file *file)
 {
 	return file->fsize;

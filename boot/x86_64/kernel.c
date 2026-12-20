@@ -1,10 +1,16 @@
-#include "cpm3x_vfs.h"
 /* SPDX-License-Identifier: GPL-3.0-only */
+#define _DEFAULT_SOURCE 1
+#define _POSIX_C_SOURCE 200809L
 /* Native PC board adapter. Kernel/BDOS/VFS policy is shared C99. */
 #include "kernel.h"
 #include "cpm3x_ext4.h"
 #include "cpm3x_fb.h"
 #include "cpm3x_task.h"
+#include "cpm3x_vfs.h"
+#include "cpm3x_newlib.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -405,6 +411,59 @@ static int task_test(cpm_context *context) {
     r = cpm_scheduler_destroy(scheduler);
   return r;
 }
+/* Exercise the actual target libc, not the hosted adapter. */
+static int file_test(cpm_context *context) {
+  const char *path = "A:/Temp/LibcProbe.tmp";
+  int fd = -1, alias = -1, r = CPM_OK;
+  char text[8] = {0};
+  struct stat st;
+  FILE *stream = NULL;
+  fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+  if (fd < 0) return CPM_IO;
+  errno = 0;
+  if (read(-1, text, 1) != -1 || errno != EBADF) r = CPM_CORRUPT;
+  errno = 0;
+  if (!r && (open(path, O_WRONLY | O_APPEND) != -1 || errno != ENOSYS)) r = CPM_CORRUPT;
+  if (write(fd, "abcdef", 6) != 6 || lseek(fd, 0, SEEK_SET) != 0)
+    r = CPM_IO;
+  if (!r) {
+    alias = dup(fd);
+    if (alias < 0 || read(fd, text, 2) != 2 || memcmp(text, "ab", 2) ||
+        read(alias, text, 2) != 2 || memcmp(text, "cd", 2))
+      r = CPM_CORRUPT;
+  }
+  if (!r && (fcntl(alias, F_SETFD, FD_CLOEXEC) ||
+             fcntl(alias, F_GETFD) != FD_CLOEXEC)) r = CPM_CORRUPT;
+  if (!r && (lseek(fd, INT64_C(4294967313), SEEK_SET) != INT64_C(4294967313) ||
+             write(alias, "Z", 1) != 1 || fstat(fd, &st) ||
+             st.st_size != INT64_C(4294967314) || (st.st_mode & 0777) != 0600 ||
+             !st.st_ino || st.st_nlink != 1 || st.st_mtime <= INT64_C(2147483647))) r = CPM_CORRUPT;
+  if (!r && (ftruncate(fd, 6) || fsync(fd))) r = CPM_IO;
+  if (alias >= 0 && close(alias) && !r) r = CPM_IO;
+  if (close(fd) && !r) r = CPM_IO;
+  if (!r) {
+    stream = fopen(path, "r+");
+    if (!stream) r = CPM_IO;
+  }
+  if (!r && (fread(text, 1, 6, stream) != 6 || memcmp(text, "abcdef", 6) ||
+             fseek(stream, 0, SEEK_SET) || fwrite("newlib", 1, 6, stream) != 6 ||
+             fflush(stream) || fseek(stream, 0, SEEK_SET) ||
+             fread(text, 1, 6, stream) != 6 || memcmp(text, "newlib", 6)))
+    r = CPM_CORRUPT;
+  if (stream && fclose(stream) && !r) r = CPM_IO;
+  if (!r) {
+    struct timeval before, shifted;
+    cpm_time saved = context->clock_delta;
+    if (gettimeofday(&before, NULL)) r = CPM_IO;
+    ++context->clock_delta.days;
+    if (gettimeofday(&shifted, NULL)) r = CPM_IO;
+    context->clock_delta = saved;
+    if (!r && (shifted.tv_sec - before.tv_sec < 86400 ||
+               shifted.tv_sec - before.tv_sec > 86402)) r = CPM_CORRUPT;
+  }
+  if (!r) r = cpm_remove(context, path);
+  return r;
+}
 void cpm_kernel_start(uint32_t magic, uint32_t information) {
   cpm_platform board = {0};
   cpm_block_device disk = {0};
@@ -477,6 +536,12 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = task_test(&context);
   if (!r)
     puts("CPM3X TASKS PASS: native kernel stack switches");
+  if (!r)
+    r = cpm_newlib_bind(&context);
+  if (!r)
+    r = file_test(&context);
+  if (!r)
+    puts("CPM3X VFS LIBC PASS: descriptors, dup, 64-bit seek and stdio on ext4");
   if (!r) {
     const char *args[] = {"SUBMIT", "A:/System/Config/Startup.SUB"};
     r = cpm_command(&context, 2, args);
@@ -486,6 +551,8 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
   if (!r)
     r = cpm_shell(&context);
   printf("CPM3X stopped: %s\n", cpm_error_string(r));
+  (void)fflush(NULL);
+  (void)cpm_newlib_bind(NULL);
   if (initialized)
     cpm_destroy(&context);
   if (filesystem)

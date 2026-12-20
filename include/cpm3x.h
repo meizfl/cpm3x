@@ -31,10 +31,18 @@ int cpm_time_decode(const cpm_u8 in[8], cpm_time *);
 
 enum { CPM_OK, CPM_END, CPM_INVALID, CPM_NOMEM, CPM_IO, CPM_UNSUPPORTED,
        CPM_RANGE, CPM_NOT_FOUND, CPM_EXISTS, CPM_READ_ONLY, CPM_ACCESS, CPM_BUSY,
-       CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY };
+       CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY,
+       CPM_BAD_DESCRIPTOR, CPM_IS_DIRECTORY, CPM_NOT_SEEKABLE };
 enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8 };
 enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8, CPM_INFO_SYMLINK=16 };
 typedef struct { cpm_offset size; unsigned flags; } cpm_file_info;
+/* Native inode metadata. mode uses UNIX file-type/permission bits; blocks
+ * counts allocated 512-byte sectors. Times retain the core UTC encoding. */
+typedef struct {
+    cpm_offset size, inode, device, blocks;
+    cpm_u32 mode, links, uid, gid, block_size;
+    cpm_time accessed, modified, changed;
+} cpm_file_status;
 typedef struct { cpm_offset total_bytes, free_bytes; cpm_u32 block_size; } cpm_disk_info;
 typedef struct {
     cpm_offset first_block;
@@ -60,6 +68,7 @@ typedef struct {
     int (*write)(void *, void *, const void *, size_t, size_t *);
     int (*seek)(void *, void *, cpm_offset);
     int (*size)(void *, void *, cpm_offset *);
+    int (*file_status)(void *, void *, cpm_file_status *);
     int (*close)(void *, void *);
     int (*remove)(void *, const char *);
     int (*rename)(void *, const char *, const char *);
@@ -108,6 +117,7 @@ struct cpm_context {
     void *bdos_search;
     void *session;
     struct cpm_vfs *vfs;
+    struct cpm_fd_table *fds;
     struct cpm_rsx_link *rsx;
     unsigned rsx_active;
 };
