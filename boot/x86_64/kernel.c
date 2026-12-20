@@ -642,6 +642,23 @@ static int long_directory_test(cpm_context *parent) {
   if(initialized) cpm_destroy(&child);
   return r;
 }
+static int replace_test(void) {
+  const char *from = "/tmp/ReplaceFrom.tmp", *to = "/tmp/ReplaceTo.tmp";
+  int a = -1, b = -1, r = CPM_OK;
+  struct stat before, after, old;
+  char text[8];
+  a = open(from, O_CREAT | O_EXCL | O_RDWR, 0600);
+  b = open(to, O_CREAT | O_EXCL | O_RDWR, 0600);
+  if (a < 0 || b < 0) r = CPM_IO;
+  if (!r && (write(a, "new", 3) != 3 || write(b, "old", 3) != 3 || fstat(a, &before))) r = CPM_IO;
+  if (!r && (rename(from, to) || stat(to, &after) || after.st_ino != before.st_ino ||
+             fstat(b, &old) || old.st_nlink != 0 || lseek(b, 0, SEEK_SET) != 0 ||
+             read(b, text, sizeof(text)) != 3 || memcmp(text, "old", 3))) r = CPM_CORRUPT;
+  if (a >= 0 && close(a)) r = CPM_IO;
+  if (b >= 0 && close(b)) r = CPM_IO;
+  if (!r && (stat(from, &after) != -1 || errno != ENOENT || unlink(to))) r = CPM_CORRUPT;
+  return r;
+}
 static int namespace_test(cpm_context *context) {
   struct stat a,b;char cwd[80],target[80];int fd,r=CPM_OK,found=0;
   DIR *directory;struct dirent *entry;FILE *stream;
@@ -653,8 +670,9 @@ static int namespace_test(cpm_context *context) {
   stream=fopen("probe","w");if(!stream) return namespace_error("fopen");
   if(fwrite("posix ext4",1,10,stream)!=10) r=CPM_IO;
   if(fclose(stream)) r=CPM_IO;
-  if(!r && (rename("probe","must-not-appear")!=-1 || errno!=ENOSYS)) r=CPM_CORRUPT;
-  if(!r && (stat("must-not-appear",&a)!=-1 || errno!=ENOENT)) r=CPM_CORRUPT;
+  if(!r && rename("probe", "renamed")) r=namespace_error("rename missing target");
+  if(!r && (stat("probe",&a)!=-1 || errno!=ENOENT)) r=CPM_CORRUPT;
+  if(!r && rename("renamed", "probe")) r=CPM_IO;
   if(!r && symlink("/tmp/PosixProbe","/tmp/PosixLink")) r=namespace_error("symlink");
   if(!r && link("probe","alias")) r=namespace_error("link");
   if(!r && (stat("/tmp/PosixLink",&a) || !S_ISDIR(a.st_mode) ||
@@ -778,6 +796,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = pipe_test(&context);
   if (!r)
     puts("CPM3X POSIX PIPES PASS: process endpoints, blocking poll and thread libc state");
+  if (!r)
+    r = replace_test();
+  if (!r)
+    puts("CPM3X POSIX RENAME PASS: atomic replacement and retained target inode");
   if (!r)
     r = namespace_test(&context);
   if (!r)

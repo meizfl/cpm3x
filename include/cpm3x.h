@@ -80,6 +80,7 @@ typedef struct {
     int (*remove_directory)(void *, const char *);
     int (*remove_file)(void *, const char *); /* unlink only; never directories */
     int (*rename)(void *, const char *, const char *);
+    int (*rename_replace)(void *, const char *, const char *);
     int (*info)(void *, const char *, cpm_file_info *);
     int (*make_directory)(void *, const char *);
     int (*directory_open)(void *, const char *, void **);

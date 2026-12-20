@@ -29,4 +29,5 @@ int cpm_vfs_rmdir(cpm_context *, const char *);
 int cpm_vfs_unlink(cpm_context *, const char *);
 int cpm_vfs_remove(cpm_context *, const char *);
 int cpm_vfs_rename(cpm_context *, const char *, const char *);
+int cpm_vfs_rename_replace(cpm_context *, const char *, const char *);
 #endif

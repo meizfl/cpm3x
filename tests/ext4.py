@@ -99,6 +99,19 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-ext4-") as temporary:
         subprocess.run([program, str(image), "orphan-recover"], check=True, timeout=30)
         checked = subprocess.run(["e2fsck", "-f", "-n", str(image)], capture_output=True, timeout=30)
         assert checked.returncode == 0, (checked.stdout, checked.stderr)
+        subprocess.run([program, str(image), "rename-journal-crash", str(journal_map)],
+                       check=True, timeout=30)
+        rename_oracle = root / f"rename-oracle-{block}.img"
+        shutil.copyfile(image, rename_oracle)
+        repaired = subprocess.run(["e2fsck", "-f", "-y", str(rename_oracle)], capture_output=True, timeout=30)
+        assert repaired.returncode in (0, 1), (repaired.stdout, repaired.stderr)
+        subprocess.run([program, str(image), "rename-recover"], check=True, timeout=30)
+        checked = subprocess.run(["e2fsck", "-f", "-n", str(image)], capture_output=True, timeout=30)
+        assert checked.returncode == 0, (checked.stdout, checked.stderr)
+        for checked_image in (image, rename_oracle):
+            result = subprocess.run(["debugfs", "-R", "cat /rename-cut-to", str(checked_image)],
+                                    check=True, capture_output=True)
+            assert result.stdout == b"committed replacement", result.stdout
         before = image.read_bytes()
         subprocess.run([program, str(image), "read"], check=True, timeout=30)
         assert image.read_bytes() == before, "read-only mount changed image"

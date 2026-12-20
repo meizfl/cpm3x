@@ -183,7 +183,11 @@ state and filesystem context. Native probes check this through actual libc
 calls. Poll supports immediate and indefinite waits; finite timeouts and signal
 delivery remain unfinished.
 
-Replacing rename, process execution, ownership enforcement,
+POSIX rename replaces existing files, symlinks and empty directories in one
+ext4 journal transaction, retaining replaced inodes held by open handles.
+Tests cover native journal replay after a cut before checkpointing.
+
+Process execution, ownership enforcement,
 remaining libc process state and terminal support remain unfinished. See
 [POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
 has not yet been ported or executed.

@@ -535,6 +535,45 @@ int cpm_posix_unlink(cpm_context *c, const char *path) {
   cpm_posix_node_free(c, &node);
   return r;
 }
+static int rename_node(cpm_context *c, const char *path, unsigned flags, cpm_posix_node *node) {
+  cpm_text input = {0};
+  const char *end, *last;
+  int trailing, r;
+  if (!path || !*path) return path ? CPM_NOT_FOUND : CPM_INVALID;
+  end = path + cpm_strlen(path);
+  trailing = end[-1] == '/';
+  while (end > path + 1 && end[-1] == '/') --end;
+  last = end;
+  while (last > path && last[-1] != '/') --last;
+  if ((end-last == 1 && last[0] == '.') ||
+      (end-last == 2 && last[0] == '.' && last[1] == '.')) return CPM_INVALID;
+  r = cpm_text_append(c, &input, path, (size_t)(end-path));
+  if (!r) r = cpm_posix_lookup(c, input.data, flags | CPM_POSIX_NOFOLLOW, node);
+  if (!r && trailing && !node->exists) r = CPM_NOT_FOUND;
+  if (!r && trailing && (node->status.mode & 0170000) != 0040000) r = CPM_NOT_DIRECTORY;
+  cpm_text_free(c, &input);
+  return r;
+}
+static int mutable_parent(cpm_context *c, const char *path) {
+  cpm_text input = {0};
+  cpm_posix_node node = {0};
+  int r = cpm_text_string(c, &input, path);
+  if (!r) { parent(&input); r = map(c, input.data, &node); }
+  if (!r && node.virtual_directory) r = CPM_READ_ONLY;
+  cpm_posix_node_free(c, &node); cpm_text_free(c, &input);
+  return r;
+}
+int cpm_posix_rename(cpm_context *c, const char *source, const char *target) {
+  cpm_posix_node a = {0}, b = {0};
+  int r = rename_node(c, source, 0, &a);
+  if (!r) r = rename_node(c, target, CPM_POSIX_MISSING, &b);
+  if (!r && (!a.native || !b.native || a.virtual_directory || b.virtual_directory)) r = CPM_READ_ONLY;
+  if (!r) r = mutable_parent(c, a.path);
+  if (!r) r = mutable_parent(c, b.path);
+  if (!r) r = cpm_vfs_rename_replace(c, a.native, b.native);
+  cpm_posix_node_free(c, &a); cpm_posix_node_free(c, &b);
+  return r;
+}
 int cpm_posix_chmod(cpm_context *c, const char *path, cpm_u32 mode) {
   cpm_posix_node node;
   int r;

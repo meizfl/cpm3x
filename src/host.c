@@ -64,6 +64,7 @@ static int host_error(int e)
     case EXDEV:return CPM_CROSS_DEVICE;
     case ELOOP:return CPM_LOOP;
     case ENOTDIR:return CPM_NOT_DIRECTORY;
+    case EISDIR:return CPM_IS_DIRECTORY;
     case ENOTEMPTY:return CPM_NOT_EMPTY;
     case ENAMETOOLONG:return CPM_NAME_TOO_LONG;
     case ENOENT:return CPM_NOT_FOUND;
@@ -763,7 +764,7 @@ void cpm_host_platform(cpm_platform *p)
     p->allocate=h_alloc; p->resize=h_resize; p->release=h_free;
     p->console_read=h_input; p->console_write=h_output;
     p->open=h_open; p->read=h_read; p->write=h_write; p->append=h_append; p->file_flags=h_file_flags; p->seek=h_seek;
-    p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->remove_file=h_unlink; p->rename=h_rename;
+    p->path_status=h_path_status; p->file_status=h_file_status; p->size=h_size; p->close=h_close; p->remove=h_remove; p->remove_directory=h_rmdir; p->remove_file=h_unlink; p->rename=h_rename; p->rename_replace=h_rename;
     p->info=h_info; p->link_info=h_link_info; p->readlink=h_readlink; p->symlink=h_symlink; p->link=h_link;
     p->make_directory=h_mkdir;
     p->directory_open=h_dir_open; p->directory_next=h_dir_next; p->directory_close=h_dir_close; p->directory_rewind=h_dir_rewind; p->directory_status=h_dir_status;

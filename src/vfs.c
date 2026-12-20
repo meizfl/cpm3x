@@ -1035,6 +1035,53 @@ int cpm_vfs_rename(cpm_context *c, const char *from, const char *to) {
 static int v_rename(void *opaque, const char *from, const char *to) {
   return cpm_vfs_rename(((struct cpm_vfs *)opaque)->context, from, to);
 }
+int cpm_vfs_rename_replace(cpm_context *c, const char *from, const char *to) {
+  route a = {0}, b = {0};
+  char *source = NULL, *target = NULL;
+  cpm_file_info info, existing = {{0, 0}, 0};
+  cpm_file_status sa, sb;
+  int result, present = 0;
+  if (!c || !c->vfs || !from || !to) return CPM_INVALID;
+  result = lookup(c->vfs, from, CPM_VFS_NOFOLLOW, &source, &a, &info);
+  if (!result) result = lookup(c->vfs, to, CPM_VFS_NOFOLLOW | CPM_VFS_MISSING, &target, &b, NULL);
+  if (!result && !same_volume(&a, &b)) result = CPM_CROSS_DEVICE;
+  if (!result && (a.readonly || b.readonly)) result = CPM_READ_ONLY;
+  if (!result) {
+    result = b.backend->link_info(cpm_filesystem(b.backend), b.path, &existing);
+    if (!result) present = 1;
+    else if (result == CPM_NOT_FOUND) result = CPM_OK;
+  }
+  if (!result && present && !!(info.flags & CPM_INFO_DIRECTORY) != !!(existing.flags & CPM_INFO_DIRECTORY))
+    result = (info.flags & CPM_INFO_DIRECTORY) ? CPM_NOT_DIRECTORY : CPM_IS_DIRECTORY;
+  if (!result && present && a.backend->path_status && b.backend->path_status) {
+    result = a.backend->path_status(cpm_filesystem(a.backend), a.path, &sa);
+    if (!result) result = b.backend->path_status(cpm_filesystem(b.backend), b.path, &sb);
+    if (!result && !cpm_offset_compare(sa.inode, sb.inode) && !cpm_offset_compare(sa.device, sb.device)) goto out;
+  }
+  if (!result && (is_mount_root(c->vfs, source) || is_mount_root(c->vfs, target))) result = CPM_BUSY;
+  if (!result && (info.flags & CPM_INFO_DIRECTORY)) result = cwd_busy(c, source);
+  if (!result && present && (existing.flags & CPM_INFO_DIRECTORY)) result = cwd_busy(c, target);
+  if (!result && !(info.flags & CPM_INFO_SYMLINK) && !internal_metadata(source)) result = cpm_authorize(c, source, 4);
+  if (!result && present && !(existing.flags & CPM_INFO_SYMLINK) && !internal_metadata(target)) result = cpm_authorize(c, target, 4);
+  if (!result) {
+    int sidecar;
+    int cpm_metadata_has_sidecar(cpm_context *, const char *, int *);
+    result = cpm_metadata_has_sidecar(c, source, &sidecar);
+    if (!result && sidecar) result = CPM_UNSUPPORTED;
+    if (!result) result = cpm_metadata_has_sidecar(c, target, &sidecar);
+    if (!result && sidecar) result = CPM_UNSUPPORTED;
+  }
+  if (!result) result = a.backend->rename_replace
+    ? a.backend->rename_replace(cpm_filesystem(a.backend), a.path, b.path) : CPM_UNSUPPORTED;
+out:
+  cpm_free(c, source); cpm_free(c, target);
+  if (a.vfs) free_route(&a);
+  if (b.vfs) free_route(&b);
+  return result;
+}
+static int v_rename_replace(void *opaque, const char *source, const char *target) {
+  return cpm_vfs_rename_replace(((struct cpm_vfs *)opaque)->context, source, target);
+}
 int cpm_vfs_symlink(cpm_context *c, const char *target, const char *path) {
   route r = {0};
   cpm_file_info info;
@@ -1394,6 +1441,7 @@ int cpm_vfs_enable(cpm_context *c) {
   p->remove_directory = v_rmdir;
   p->remove_file = v_unlink;
   p->rename = v_rename;
+  p->rename_replace = v_rename_replace;
   p->directory_open = v_dir_open;
   p->directory_next = v_dir_next;
   p->directory_close = v_dir_close;

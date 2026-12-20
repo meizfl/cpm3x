@@ -299,6 +299,7 @@ int ext4_flink(const char *path, const char *hardlink_path);
  * @param new_path Destination.
  * @return  Standard error code. */
 int ext4_frename(const char *path, const char *new_path);
+int ext4_frename_replace(const char *, const char *, bool keep_target, int64_t now);
 
 /**@brief   File open function.
  *

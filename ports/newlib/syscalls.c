@@ -690,14 +690,12 @@ void seekdir(DIR *d, long location) {
       failure(r);
   }
 }
-/* Stop newlib's link/unlink rename fallback from partially mutating a name
- * while POSIX inode lifetime and atomic replacement are not yet available. */
-int _rename_r(struct _reent *reent, const char *source,
-              const char *destination) {
-  (void)source;
-  (void)destination;
-  failure(CPM_UNSUPPORTED);
-  _REENT_ERRNO(reent) = ENOSYS;
+/* Always use the VFS replacement operation, never newlib's link/unlink fallback. */
+int _rename_r(struct _reent *reent, const char *source, const char *destination) {
+  int r = cpm_posix_rename(files, source, destination);
+  if (!r) return 0;
+  failure(r);
+  _REENT_ERRNO(reent) = *__errno();
   return -1;
 }
 int _unlink(const char *path) {

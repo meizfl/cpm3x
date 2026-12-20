@@ -130,9 +130,9 @@ returns ENOSYS before modifying the name; this mode is not advertised as full
 POSIX unlink. The system formatter and acceptance images have journals.
 
 Writable mount replays the journal, validates the entire orphan chain, and
-reclaims zero-link regular inodes before exposing the volume. Validation checks
+reclaims supported zero-link orphan inodes before exposing the volume. Validation checks
 inode ranges, allocation bits/checksums and cycles. Unsupported linked or
-nonregular orphan inodes fail the mount, preserving the dirty state for fsck;
+nonempty-directory orphan inodes fail the mount, preserving the dirty state for fsck;
 this is not general recovery of truncations left by every other ext4 driver.
 Read-only mounts leave orphan lists untouched. Native close updates timestamps
 through the open inode, so a rename followed by creation at the old name cannot
@@ -150,6 +150,41 @@ of exhaustive storage-failure or torn-write validation.
 
 On-disk references: [ext4 orphan tracking](https://docs.kernel.org/filesystems/ext4/orphan.html)
 and [superblock layout](https://docs.kernel.org/filesystems/ext4/super.html).
+
+## Replacing names
+
+POSIX rename uses a dedicated replacement operation rather than newlib's
+link/unlink fallback. Renaming between aliases of the same volume works;
+renaming across volumes fails with EXDEV. Two names for the same inode are a
+successful no-op. A final symlink is renamed itself; a trailing slash on a
+symlink fails without moving its target. File/directory type mismatches,
+nonempty target directories and moving a directory into its own subtree fail
+before changing the namespace. Parent alias entries in virtual directories
+remain immutable. Native CP/M REN retains its no-replace contract.
+
+On journalled ext4 replacement updates the existing destination entry and
+clears the source entry in one transaction. Parent link counts and directory
+.. entries follow directory moves. Source/target ctime and parent mtime/ctime
+are updated. Every affected cache block is pinned and copied before mutation;
+journal bookkeeping is reserved first, and failed transactions restore those
+cache images. A replaced inode with no remaining links enters the durable
+orphan chain. Open source files keep their inode, and open target files or
+directory streams keep the replaced inode until the last backend close.
+Recovery now also accepts empty zero-link directory and symlink orphan inodes.
+
+Common tests exercise file, directory and symlink replacement, open source and
+target handles, hard-link no-ops, directory ancestry and negative cases. A
+separate restart test cuts execution after the journal commit but before the
+first home-block checkpoint; both native replay and e2fsck recover the new
+target contents, and e2fsck finds the native recovered image clean. Native
+newlib rename is also exercised during BIOS/UEFI boots.
+
+Replacement on ext4 without an active journal fails before mutation. Files
+with legacy filename metadata sidecars fail with ENOSYS before mutation;
+atomically moving those sidecars together with a data inode is not implemented.
+Inode-backed ext4/xattr metadata follows the inode. Renaming a directory
+containing the current context's cwd is still conservatively rejected with
+EBUSY; fully inode-anchored cwd across rename remains unfinished.
 
 ## Anonymous pipes and readiness
 
@@ -197,9 +232,8 @@ between separate process contexts using native kernel stack switches.
 O_NONBLOCK is stored on the shared open description. It controls anonymous
 pipes and console reads; it has no effect on regular-file transfers. Other
 unsupported open flags still fail explicitly.
-Newlib's generic link/unlink rename fallback is overridden: until replacing
-rename is implemented, it fails with ENOSYS without creating a second name.
-Replacing rename, directory-relative *at calls, fchdir,
+Newlib's generic link/unlink rename fallback is overridden by the VFS rename
+provider. Directory-relative *at calls, fchdir,
 readdir_r/scandir, finite poll timeouts, select, signals, fork/spawn/exec, general
 descriptor inheritance and remaining libc process state remain unfinished. In particular,
 unlink on nonjournalled ext4 and recovery of foreign linked-orphan truncations

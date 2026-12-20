@@ -73,6 +73,67 @@ static void unlink_cases(cpm_context *c) {
   CHECK(cpm_drive_protect(c, "A", 0) == CPM_OK);
   CHECK(cpm_posix_unlink(c, "/tmp/unlink-target") == CPM_OK);
 }
+static void rename_cases(cpm_context *c) {
+  cpm_file_status before, after, st;
+  cpm_fd_info old;
+  cpm_posix_directory *stream;
+  int fd, source;
+  char text[16], *link = NULL;
+  size_t n;
+  posix_put(c, "/tmp/rename-from", "new inode");
+  posix_put(c, "/tmp/rename-to", "old inode");
+  CHECK(cpm_posix_open(c, "/tmp/rename-to", CPM_FD_READ, 0, &fd) == CPM_OK);
+  CHECK(cpm_posix_open(c, "/tmp/rename-from", CPM_FD_READ, 0, &source) == CPM_OK);
+  CHECK(cpm_posix_stat(c, "/tmp/rename-from", 0, &before) == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-from", "/tmp/rename-to") == CPM_OK);
+  CHECK(cpm_posix_stat(c, "/tmp/rename-from", 0, &st) == CPM_NOT_FOUND);
+  CHECK(cpm_posix_stat(c, "/tmp/rename-to", 0, &after) == CPM_OK &&
+        !cpm_offset_compare(before.inode, after.inode));
+  CHECK(cpm_fd_stat(c, fd, &old) == CPM_OK && old.status.links == 0);
+  CHECK(cpm_fd_read(c, fd, text, sizeof(text), &n) == CPM_OK && n == 9 && !memcmp(text, "old inode", 9));
+  CHECK(cpm_fd_close(c, fd) == CPM_OK);
+  CHECK(cpm_fd_read(c, source, text, sizeof(text), &n) == CPM_OK && n == 9 && !memcmp(text, "new inode", 9));
+  CHECK(cpm_fd_close(c, source) == CPM_OK);
+  CHECK(cpm_posix_link(c, "/tmp/rename-to", "/tmp/rename-same") == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-to", "/tmp/rename-same") == CPM_OK);
+  CHECK(cpm_posix_stat(c, "/tmp/rename-to", 0, &st) == CPM_OK && st.links == 2);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-same") == CPM_OK);
+  CHECK(cpm_posix_chmod(c, "/tmp/rename-to", 0444) == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-to", "/tmp/rename-moved") == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-moved", "/tmp/rename-moved") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-moved") == CPM_OK);
+  CHECK(cpm_posix_symlink(c, "absent-one", "/tmp/rename-link-from") == CPM_OK);
+  CHECK(cpm_posix_symlink(c, "absent-two", "/tmp/rename-link-to") == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-link-from", "/tmp/rename-link-to") == CPM_OK);
+  CHECK(cpm_posix_readlink(c, "/tmp/rename-link-to", &link) == CPM_OK && !strcmp(link, "absent-one"));
+  cpm_free(c, link);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-link-to") == CPM_OK);
+  CHECK(cpm_posix_mkdir(c, "/tmp/rename-src-dir", 0700) == CPM_OK);
+  CHECK(cpm_posix_mkdir(c, "/tmp/rename-dst-dir", 0700) == CPM_OK);
+  CHECK(cpm_posix_directory_open(c, "/tmp/rename-dst-dir", &stream) == CPM_OK);
+  posix_put(c, "/tmp/rename-src-dir/child", "moved child");
+  CHECK(cpm_posix_rename(c, "/tmp/rename-src-dir", "/tmp/rename-dst-dir") == CPM_OK);
+  CHECK(cpm_posix_directory_stat(stream, &st) == CPM_OK && st.links == 0);
+  CHECK(cpm_posix_directory_rewind(stream) == CPM_OK);
+  CHECK(cpm_posix_directory_close(stream) == CPM_OK);
+  posix_expect(c, "/tmp/rename-dst-dir/child", "moved child");
+  CHECK(cpm_posix_mkdir(c, "/tmp/rename-nonempty", 0700) == CPM_OK);
+  posix_put(c, "/tmp/rename-nonempty/child", "keep");
+  CHECK(cpm_posix_rename(c, "/tmp/rename-dst-dir", "/tmp/rename-nonempty") == CPM_NOT_EMPTY);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-dst-dir/child", "/tmp/rename-nonempty") == CPM_IS_DIRECTORY);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-dst-dir", "/tmp/rename-dst-dir/child") == CPM_NOT_DIRECTORY);
+  CHECK(cpm_posix_mkdir(c, "/tmp/rename-dst-dir/sub", 0700) == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-dst-dir", "/tmp/rename-dst-dir/sub") == CPM_INVALID);
+  CHECK(cpm_posix_stat(c, "/tmp/rename-dst-dir/sub", 0, &st) == CPM_OK);
+  CHECK(cpm_posix_symlink(c, "/tmp/rename-dst-dir", "/tmp/rename-dir-link") == CPM_OK);
+  CHECK(cpm_posix_rename(c, "/tmp/rename-dir-link/", "/tmp/rename-dir-other") == CPM_NOT_DIRECTORY);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-dir-link") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-dst-dir/child") == CPM_OK);
+  CHECK(cpm_posix_rmdir(c, "/tmp/rename-dst-dir/sub") == CPM_OK);
+  CHECK(cpm_posix_rmdir(c, "/tmp/rename-dst-dir") == CPM_OK);
+  CHECK(cpm_posix_unlink(c, "/tmp/rename-nonempty/child") == CPM_OK);
+  CHECK(cpm_posix_rmdir(c, "/tmp/rename-nonempty") == CPM_OK);
+}
 static void posix_cases(cpm_context *c) {
   cpm_file_status a, b;
   cpm_fd_info info;
@@ -237,6 +298,7 @@ static void posix_cases(cpm_context *c) {
     posix_expect(c, "leaf", "long path");
     CHECK(cpm_posix_chdir(c, "/") == CPM_OK);
   }
+  rename_cases(c);
   unlink_cases(c);
   cpm_posix_destroy(c);
 }

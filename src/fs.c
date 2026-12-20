@@ -141,6 +141,18 @@ int cpm_metadata(cpm_context *c, const char *path, const char *key, void *data,
   closed = p->close(cpm_filesystem(p), file);
   return s ? s : closed;
 }
+/* Filename sidecars cannot be replaced atomically with the data inode. */
+int cpm_metadata_has_sidecar(cpm_context *c, const char *path, int *present) {
+  char *dir = NULL;
+  cpm_file_info info;
+  int r = sidecar(c, path, NULL, 0, &dir);
+  *present = 0;
+  if (!r) r = c->platform.info(cpm_filesystem(&c->platform), dir, &info);
+  if (!r) *present = 1;
+  else if (r == CPM_NOT_FOUND) r = CPM_OK;
+  cpm_free(c, dir);
+  return r;
+}
 int cpm_metadata_move(cpm_context *c, const char *from, const char *to) {
   char *a = NULL, *b = NULL;
   cpm_file_info info;

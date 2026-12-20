@@ -550,6 +550,34 @@ static int e_rename(void *o, const char *from, const char *to) {
   free(b);
   return status(r);
 }
+static int e_rename_replace(void *opaque, const char *source, const char *destination) {
+  cpm_ext4 *fs = opaque;
+  cpm_file_status st;
+  file_handle *file;
+  dir_handle *directory;
+  char *a, *b;
+  int64_t now = INT64_MIN;
+  cpm_time clock;
+  int keep = 0, r;
+  if (fs->original.clock_get) {
+    r = fs->original.clock_get(fs->original.opaque, &clock);
+    if (r) return r;
+    now = seconds(&clock);
+  }
+  r = e_path_status(opaque, destination, &st);
+  if (r && r != CPM_NOT_FOUND) return r;
+  if (!r) {
+    for (file = fs->files; file; file = file->next)
+      if (file->file.inode == st.inode.lo) keep = 1;
+    for (directory = fs->directories; directory; directory = directory->next)
+      if (directory->dir.f.inode == st.inode.lo) keep = 1;
+  }
+  a = path_for(fs, source); b = path_for(fs, destination);
+  if (!a || !b) r = CPM_NOMEM;
+  else r = status(ext4_frename_replace(a, b, keep != 0, now));
+  free(a); free(b);
+  return r;
+}
 static int e_mkdir(void *o, const char *path) {
   char *p = path_for(o, path);
   int r;
@@ -620,7 +648,18 @@ static int e_dir_close(void *o, void *directory) {
   while(*slot && *slot!=h) slot=&(*slot)->next;
   if(!*slot) return CPM_INVALID;
   *slot=h->next;
-  int r = ext4_dir_close(&h->dir);
+  int r = EOK;
+  if (!fs->read_only) {
+    dir_handle *other;
+    struct ext4_file_status st;
+    for (other = fs->directories; other; other = other->next)
+      if (other->dir.f.inode == h->dir.f.inode) break;
+    if (!other) {
+      r = ext4_file_status(&h->dir.f, &st);
+      if (!r && !st.links) r = ext4_file_orphan_finish(&h->dir.f);
+    }
+  }
+  { int closed = ext4_dir_close(&h->dir); if (!r) r = closed; }
   --fs->handles;
   free(h);
   return status(r);
@@ -898,6 +937,7 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->remove_directory = e_rmdir;
   p->remove_file = e_unlink;
   p->rename = e_rename;
+  p->rename_replace = e_rename_replace;
   p->info = e_info;
   p->link_info = e_info;
   p->readlink = e_readlink;

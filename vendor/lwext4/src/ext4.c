@@ -1136,6 +1136,20 @@ static int ext4_generic_open2(ext4_file *f, const char *path, int flags,
 
 /****************************************************************************/
 
+static int ext4_inode_times64(struct ext4_inode_ref *, int64_t times[4], bool set);
+static int ext4_rename_ancestor(struct ext4_mountpoint *, uint32_t, uint32_t);
+static int ext4_rename_times(struct ext4_inode_ref *ref, int64_t now, bool parent)
+{
+    int64_t times[4];
+    int r;
+    if (now == INT64_MIN) return EOK;
+    if (now < INT32_MIN || now > INT64_C(15032385535)) return EINVAL;
+    r = ext4_inode_times64(ref, times, false);
+    if (r != EOK) return r;
+    times[2] = now;
+    if (parent) times[1] = now;
+    return ext4_inode_times64(ref, times, true);
+}
 static int ext4_generic_open(ext4_file *f, const char *path, const char *flags,
 			     bool file_expect, uint32_t *parent_inode,
 			     uint32_t *name_off)
@@ -1170,7 +1184,7 @@ static int ext4_generic_open(ext4_file *f, const char *path, const char *flags,
 }
 
 static int ext4_create_hardlink(const char *path,
-		struct ext4_inode_ref *child_ref, bool rename)
+		struct ext4_inode_ref *child_ref, bool rename, int64_t now)
 {
 	bool is_goal = false;
 	uint32_t inode_mode = EXT4_INODE_MODE_DIRECTORY;
@@ -1216,7 +1230,8 @@ static int ext4_create_hardlink(const char *path,
 				break;
 
 			/*Link with root dir.*/
-			r = ext4_link(mp, &ref, child_ref, path, len, rename);
+            r = ext4_rename_times(&ref, now, true);
+            if (r == EOK) r = ext4_link(mp, &ref, child_ref, path, len, rename);
 			break;
 		} else if (r == EOK && is_goal) {
 			/*Destroy last result*/
@@ -1359,7 +1374,7 @@ int ext4_flink(const char *path, const char *hardlink_path)
 		goto Finish;
 	}
 
-	r = ext4_create_hardlink(hardlink_path, &child_ref, false);
+	r = ext4_create_hardlink(hardlink_path, &child_ref, false, INT64_MIN);
 
 Finish:
 	if (child_loaded)
@@ -1375,7 +1390,7 @@ Finish:
 
 }
 
-int ext4_frename(const char *path, const char *new_path)
+static int ext4_frename_time(const char *path, const char *new_path, int64_t now)
 {
 	int r;
 	ext4_file f;
@@ -1388,6 +1403,7 @@ int ext4_frename(const char *path, const char *new_path)
 	if (!mp)
 		return ENOENT;
 
+    if (ext4_get_mount(new_path) != mp) return EXDEV;
 	if (mp->fs.read_only)
 		return EROFS;
 
@@ -1416,9 +1432,33 @@ int ext4_frename(const char *path, const char *new_path)
 	if (r != EOK)
 		goto Finish;
 
-	child_loaded = true;
+    child_loaded = true;
+    {
+        ext4_file target;
+        char *parent_path;
+        const char *slash;
+        size_t bytes;
+        r = ext4_generic_open2(&target, new_path, O_RDONLY, EXT4_DE_UNKNOWN, NULL, NULL);
+        if (r == EOK) { ext4_fclose(&target); r = EEXIST; goto Finish; }
+        if (r != ENOENT) goto Finish;
+        slash = strrchr(new_path, '/');
+        if (!slash) { r = EINVAL; goto Finish; }
+        bytes = (size_t)(slash - new_path) + 1;
+        parent_path = malloc(bytes + 1);
+        if (!parent_path) { r = ENOMEM; goto Finish; }
+        memcpy(parent_path, new_path, bytes); parent_path[bytes] = 0;
+        r = ext4_generic_open2(&target, parent_path, O_RDONLY, EXT4_DE_DIR, NULL, NULL);
+        free(parent_path);
+        if (r != EOK) goto Finish;
+        if (ext4_inode_is_type(&mp->fs.sb, child_ref.inode, EXT4_INODE_MODE_DIRECTORY))
+            r = ext4_rename_ancestor(mp, child_inode, target.inode);
+        ext4_fclose(&target);
+        if (r != EOK) goto Finish;
+    }
 
-	r = ext4_create_hardlink(new_path, &child_ref, true);
+    r = ext4_rename_times(&parent_ref, now, true);
+    if (r == EOK) r = ext4_rename_times(&child_ref, now, false);
+    if (r == EOK) r = ext4_create_hardlink(new_path, &child_ref, true, now);
 	if (r != EOK)
 		goto Finish;
 
@@ -1441,6 +1481,11 @@ Finish:
 	EXT4_MP_UNLOCK(mp);
 	return r;
 
+}
+
+int ext4_frename(const char *path, const char *new_path)
+{
+    return ext4_frename_time(path, new_path, INT64_MIN);
 }
 
 /****************************************************************************/
@@ -1499,12 +1544,21 @@ static int ext4_orphan_next(struct ext4_mountpoint *mp, uint32_t index, uint32_t
     r = ext4_fs_get_inode_ref(&mp->fs, index, &ref);
     if (r != EOK) return r;
     if (ext4_inode_get_links_cnt(ref.inode)) r = ENOTSUP;
-    else if (!ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_FILE)) r = ENOTSUP;
-    else {
+    else if (!ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_FILE) &&
+             !ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_DIRECTORY) &&
+             !ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_SOFTLINK)) r = ENOTSUP;
+    else if (ext4_inode_is_type(&mp->fs.sb, ref.inode, EXT4_INODE_MODE_DIRECTORY)) {
+        bool children;
+        r = ext4_has_children(&children, &ref);
+        if (r == EOK && children) r = ENOTSUP;
+        if (r == EOK) *next = ext4_inode_get_del_time(ref.inode);
+    } else {
         *next = ext4_inode_get_del_time(ref.inode);
         if (*next && (*next < ext4_get32(&mp->fs.sb, first_inode) ||
                       *next > ext4_get32(&mp->fs.sb, inodes_count))) r = EIO;
     }
+    if (r == EOK && *next && (*next < ext4_get32(&mp->fs.sb, first_inode) ||
+                              *next > ext4_get32(&mp->fs.sb, inodes_count))) r = EIO;
     put_r = ext4_fs_put_inode_ref(&ref);
     return r != EOK ? r : put_r;
 }
@@ -1596,6 +1650,188 @@ int ext4_orphan_recover(const char *mount_point)
     return r;
 }
 
+/* CPM3X: replace an existing directory entry without a delete/create window.
+ * Snapshot and pin every affected block before mutation, including inode
+ * table blocks shared by several references. Small allocation failures can
+ * then restore the live cache as well as aborting the journal transaction. */
+struct ext4_rename_undo {
+    struct ext4_block block;
+    uint8_t *bytes;
+};
+static int ext4_rename_parent(struct ext4_mountpoint *mp, uint32_t inode, uint32_t *parent)
+{
+    struct ext4_inode_ref ref;
+    struct ext4_dir_search_result entry = {0};
+    int r, put_r;
+    r = ext4_fs_get_inode_ref(&mp->fs, inode, &ref);
+    if (r != EOK) return r;
+    r = ext4_dir_find_entry(&entry, &ref, "..", 2);
+    if (r == EOK) {
+        *parent = ext4_dir_en_get_inode(entry.dentry);
+        r = ext4_dir_destroy_result(&ref, &entry);
+        if (!*parent || *parent > ext4_get32(&mp->fs.sb, inodes_count)) r = EIO;
+    }
+    put_r = ext4_fs_put_inode_ref(&ref);
+    return r != EOK ? r : put_r;
+}
+static int ext4_rename_ancestor(struct ext4_mountpoint *mp, uint32_t source, uint32_t parent)
+{
+    uint32_t slow = parent, fast = parent;
+    int r;
+    for (;;) {
+        if (slow == source || fast == source) return EINVAL;
+        if (slow == EXT4_INODE_ROOT_INDEX || fast == EXT4_INODE_ROOT_INDEX) return EOK;
+        r = ext4_rename_parent(mp, slow, &slow); if (r != EOK) return r;
+        r = ext4_rename_parent(mp, fast, &fast); if (r != EOK) return r;
+        if (fast == source) return EINVAL;
+        if (fast == EXT4_INODE_ROOT_INDEX) return EOK;
+        r = ext4_rename_parent(mp, fast, &fast); if (r != EOK) return r;
+        if (slow == fast) return EIO;
+    }
+}
+int ext4_frename_replace(const char *source, const char *destination, bool keep_target, int64_t now)
+{
+    struct ext4_mountpoint *mp = ext4_get_mount(source);
+    struct ext4_inode_ref refs[4]; /* source parent, target parent, source, target */
+    struct ext4_dir_search_result entries[3];
+    struct ext4_rename_undo undo[8];
+    struct ext4_sblock saved_sb;
+    ext4_file from, to;
+    uint32_t source_parent, target_parent, source_off, target_off, source_inode, target_inode;
+    uint32_t block_size, i, j, count = 0, loaded = 0, found = 0, old_type, new_type;
+    uint8_t *copies = NULL;
+    bool source_dir, target_dir, children, orphan = false, started = false, changed = false;
+    int r, put_r, len;
+    bool goal;
+    memset(entries, 0, sizeof(entries));
+    if (!mp || ext4_get_mount(destination) != mp) return EXDEV;
+    if (mp->fs.read_only) return EROFS;
+    EXT4_MP_LOCK(mp);
+    r = ext4_generic_open2(&from, source, O_RDONLY, EXT4_DE_UNKNOWN, &source_parent, &source_off);
+    if (r != EOK) goto out;
+    source_inode = from.inode; ext4_fclose(&from);
+    r = ext4_generic_open2(&to, destination, O_RDONLY, EXT4_DE_UNKNOWN, &target_parent, &target_off);
+    if (r == ENOENT) {
+        EXT4_MP_UNLOCK(mp);
+        return ext4_frename_time(source, destination, now);
+    }
+    if (r != EOK) goto out;
+    target_inode = to.inode; ext4_fclose(&to);
+    if (source_inode == target_inode) { r = EOK; goto out; }
+    if (!source_parent || !target_parent || source_inode == EXT4_INODE_ROOT_INDEX ||
+        target_inode == EXT4_INODE_ROOT_INDEX) { r = EBUSY; goto out; }
+    /* Atomic replacement of the final target link needs durable orphaning. */
+    if (!mp->fs.jbd_journal) { r = ENOTSUP; goto out; }
+    r = ext4_fs_get_inode_ref(&mp->fs, source_parent, &refs[0]); if (r != EOK) goto cleanup; ++loaded;
+    r = ext4_fs_get_inode_ref(&mp->fs, target_parent, &refs[1]); if (r != EOK) goto cleanup; ++loaded;
+    r = ext4_fs_get_inode_ref(&mp->fs, source_inode, &refs[2]); if (r != EOK) goto cleanup; ++loaded;
+    r = ext4_fs_get_inode_ref(&mp->fs, target_inode, &refs[3]); if (r != EOK) goto cleanup; ++loaded;
+    source_dir = ext4_inode_is_type(&mp->fs.sb, refs[2].inode, EXT4_INODE_MODE_DIRECTORY);
+    target_dir = ext4_inode_is_type(&mp->fs.sb, refs[3].inode, EXT4_INODE_MODE_DIRECTORY);
+    if (!target_dir && !ext4_inode_is_type(&mp->fs.sb, refs[3].inode, EXT4_INODE_MODE_FILE) &&
+        !ext4_inode_is_type(&mp->fs.sb, refs[3].inode, EXT4_INODE_MODE_SOFTLINK)) { r = ENOTSUP; goto cleanup; }
+    if (source_dir && !target_dir) { r = ENOTDIR; goto cleanup; }
+    if (!source_dir && target_dir) { r = EISDIR; goto cleanup; }
+    if (target_dir) {
+        r = ext4_has_children(&children, &refs[3]); if (r != EOK) goto cleanup;
+        if (children) { r = ENOTEMPTY; goto cleanup; }
+    }
+    if (source_dir) {
+        r = ext4_rename_ancestor(mp, source_inode, target_parent); if (r != EOK) goto cleanup;
+    }
+    len = ext4_path_check(source + source_off, &goal);
+    r = ext4_dir_find_entry(&entries[0], &refs[0], source + source_off, (uint32_t)len);
+    if (r != EOK) goto cleanup;
+    ++found;
+    len = ext4_path_check(destination + target_off, &goal);
+    r = ext4_dir_find_entry(&entries[1], &refs[1], destination + target_off, (uint32_t)len);
+    if (r != EOK) goto cleanup;
+    ++found;
+    if (source_dir) {
+        r = ext4_dir_find_entry(&entries[2], &refs[2], "..", 2);
+        if (r != EOK) goto cleanup;
+    ++found;
+    }
+    block_size = ext4_sb_get_block_size(&mp->fs.sb);
+#if SIZE_MAX < UINT32_MAX
+    if (block_size > SIZE_MAX / 8) { r = ENOMEM; goto cleanup; }
+#endif
+    copies = malloc((size_t)block_size * 8);
+    if (!copies) { r = ENOMEM; goto cleanup; }
+    saved_sb = mp->fs.sb;
+    for (i = 0; i < loaded + found + 1; ++i) {
+        ext4_fsblk_t lba = i < loaded ? refs[i].block.lb_id :
+          i < loaded + found ? entries[i - loaded].block.lb_id : EXT4_SUPERBLOCK_OFFSET / block_size;
+        for (j = 0; j < count; ++j) if (undo[j].block.lb_id == lba) break;
+        if (j != count) continue;
+        r = ext4_block_get(mp->fs.bdev, &undo[count].block, lba); if (r != EOK) goto cleanup;
+        undo[count].bytes = copies + (size_t)count * block_size;
+        memcpy(undo[count].bytes, undo[count].block.data, block_size); ++count;
+    }
+    r = ext4_trans_start(mp); if (r != EOK) goto cleanup;
+    started = true;
+    /* Reserve journal bookkeeping before touching a single directory byte. */
+    for (i = 0; i < count; ++i) {
+        r = ext4_trans_set_block_dirty(undo[i].block.buf); if (r != EOK) goto cleanup;
+    }
+    changed = true;
+    old_type = ext4_dir_en_get_inode_type(&mp->fs.sb, entries[0].dentry);
+    new_type = ext4_inode_get_links_cnt(refs[3].inode);
+    if (target_dir) new_type = 0; else if (new_type) --new_type;
+    ext4_inode_set_links_cnt(refs[3].inode, new_type); refs[3].dirty = true;
+    if (!new_type) {
+        ext4_inode_set_del_time(refs[3].inode, ext4_get32(&mp->fs.sb, last_orphan));
+        ext4_set32(&mp->fs.sb, last_orphan, target_inode); orphan = true;
+    }
+    ext4_dir_en_set_inode(entries[1].dentry, source_inode);
+    ext4_dir_en_set_inode_type(&mp->fs.sb, entries[1].dentry, old_type);
+    ext4_dir_en_set_inode(entries[0].dentry, 0);
+    if (target_dir) ext4_fs_inode_links_count_dec(&refs[1]);
+    if (source_dir) {
+        ext4_dir_en_set_inode(entries[2].dentry, target_parent);
+        ext4_fs_inode_links_count_dec(&refs[0]);
+        ext4_fs_inode_links_count_inc(&refs[1]);
+        refs[0].dirty = refs[1].dirty = true;
+        ext4_dir_set_csum(&refs[2], (void *)entries[2].block.data);
+    }
+    for (i = 0; i < 4; ++i) {
+        r = ext4_rename_times(&refs[i], now, i < 2);
+        if (r != EOK) goto cleanup;
+    }
+    ext4_dir_set_csum(&refs[0], (void *)entries[0].block.data);
+    ext4_dir_set_csum(&refs[1], (void *)entries[1].block.data);
+cleanup:
+    while (found) {
+        --found;
+        put_r = ext4_dir_destroy_result(&refs[found == 2 ? 2 : found], &entries[found]);
+        if (r == EOK) r = put_r;
+    }
+    while (loaded) {
+        --loaded; put_r = ext4_fs_put_inode_ref(&refs[loaded]);
+        if (r == EOK) r = put_r;
+    }
+    if (started && r == EOK) r = ext4_sb_write_transaction(mp->fs.bdev, &mp->fs.sb);
+    if (started) {
+        if (r == EOK) { r = ext4_trans_stop(mp); started = false; }
+        if (r != EOK) {
+            if (changed) {
+                for (i = 0; i < count; ++i) memcpy(undo[i].block.data, undo[i].bytes, block_size);
+                mp->fs.sb = saved_sb;
+            }
+            if (started) ext4_trans_abort(mp);
+            mp->fs.has_error = true;
+        }
+    }
+    while (count) {
+        --count; put_r = ext4_block_set(mp->fs.bdev, &undo[count].block);
+        if (r == EOK) r = put_r;
+    }
+    free(copies);
+    if (r == EOK && orphan && !keep_target) r = ext4_orphan_finish_locked(mp, target_inode);
+out:
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
 static int ext4_fremove_keep(const char *path, bool keep_open)
 {
 	ext4_file f;

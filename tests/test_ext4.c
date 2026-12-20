@@ -92,6 +92,36 @@ int main(int argc,char **argv)
     CHECK(s==CPM_OK); o=cpm_filesystem(&platform);
     CHECK(cpm_init(&c,&platform)==CPM_OK); CHECK(cpm_mount(&c,"A","/")==CPM_OK);
     CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
+    if(!strcmp(argv[2], "rename-journal-crash")) {
+        FILE *map; int fd;
+        CHECK(argc == 4);
+        CHECK(cpm_posix_initialize(&c) == CPM_OK);
+        image.sector_bytes = (size_t)device.sector_count.lo;
+        image.journal_sectors = malloc(image.sector_bytes); CHECK(image.journal_sectors);
+        map = fopen(argv[3], "rb"); CHECK(map);
+        CHECK(fread(image.journal_sectors, 1, image.sector_bytes, map) == image.sector_bytes);
+        CHECK(fclose(map) == 0);
+        CHECK(cpm_fd_open(&c, "A:/rename-cut-from", CPM_FD_WRITE | CPM_FD_CREATE, 0600, &fd) == CPM_OK);
+        CHECK(cpm_fd_write(&c, fd, "committed replacement", 21, &n) == CPM_OK && n == 21);
+        CHECK(cpm_fd_close(&c, fd) == CPM_OK);
+        CHECK(cpm_fd_open(&c, "A:/rename-cut-to", CPM_FD_WRITE | CPM_FD_CREATE, 0600, &fd) == CPM_OK);
+        CHECK(cpm_fd_write(&c, fd, "old destination", 15, &n) == CPM_OK && n == 15);
+        CHECK(cpm_fd_close(&c, fd) == CPM_OK);
+        CHECK(c.platform.flush(o, NULL) == CPM_OK);
+        image.cut_checkpoint = 1;
+        (void)cpm_posix_rename(&c, "/volumes/A/rename-cut-from", "/volumes/A/rename-cut-to");
+        CHECK(0);
+    }
+    if(!strcmp(argv[2], "rename-recover")) {
+        int fd; char text[32];
+        CHECK(c.platform.link_info(o, "A:/rename-cut-from", &info) == CPM_NOT_FOUND);
+        CHECK(cpm_fd_initialize(&c) == CPM_OK);
+        CHECK(cpm_fd_open(&c, "A:/rename-cut-to", CPM_FD_READ, 0, &fd) == CPM_OK);
+        CHECK(cpm_fd_read(&c, fd, text, sizeof(text), &n) == CPM_OK && n == 21 && !memcmp(text, "committed replacement", 21));
+        CHECK(cpm_fd_close(&c, fd) == CPM_OK);
+        cpm_destroy(&c); CHECK(cpm_ext4_unmount(fs) == CPM_OK);
+        CHECK(image.host.close(NULL, image.file) == CPM_OK); return 0;
+    }
     if(!strcmp(argv[2], "orphan-journal-crash")) {
         int fd;
         FILE *map;
