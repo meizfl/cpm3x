@@ -2,14 +2,20 @@
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 /* Native newlib provider, with early console/heap and VFS descriptors.
- * Native paths only; unsupported flags/process calls fail explicitly. */
+ * POSIX namespace over shared VFS; unsupported process calls fail explicitly.
+ */
 #include "../../boot/x86_64/kernel.h"
 #include "cpm3x_fd.h"
 #include "cpm3x_newlib.h"
+#include "cpm3x_posix.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <reent.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -63,6 +69,12 @@ static int failure(int status) {
   case CPM_CROSS_DEVICE:
     set_error(EXDEV);
     break;
+  case CPM_NAME_TOO_LONG:
+    set_error(ENAMETOOLONG);
+    break;
+  case CPM_NOT_EMPTY:
+    set_error(ENOTEMPTY);
+    break;
   case CPM_NOT_DIRECTORY:
     set_error(ENOTDIR);
     break;
@@ -85,7 +97,7 @@ static int failure(int status) {
   return -1;
 }
 int cpm_newlib_bind(cpm_context *context) {
-  int r = context ? cpm_fd_initialize(context) : CPM_OK;
+  int r = context ? cpm_posix_initialize(context) : CPM_OK;
   if (!r)
     files = context;
   return r;
@@ -94,44 +106,40 @@ static cpm_offset position(uint64_t n) {
   cpm_offset p = {(cpm_u32)(n >> 32), (cpm_u32)n};
   return p;
 }
-static int stat_descriptor(int fd, struct stat *st) {
-  cpm_fd_info info;
-  int r;
+static int export_status(const cpm_file_status *info, struct stat *st) {
   if (!st) {
     set_error(EFAULT);
     return -1;
   }
-  r = cpm_fd_stat(files, fd, &info);
-  if (r)
-    return failure(r);
   *st = (struct stat){0};
-  st->st_mode = (mode_t)info.status.mode;
-  st->st_size =
-      (off_t)(((uint64_t)info.status.size.hi << 32) | info.status.size.lo);
-  st->st_ino =
-      (ino_t)(((uint64_t)info.status.inode.hi << 32) | info.status.inode.lo);
+  st->st_mode = (mode_t)info->mode;
+  st->st_size = (off_t)(((uint64_t)info->size.hi << 32) | info->size.lo);
+  st->st_ino = (ino_t)(((uint64_t)info->inode.hi << 32) | info->inode.lo);
   if ((uint64_t)st->st_ino !=
-      (((uint64_t)info.status.inode.hi << 32) | info.status.inode.lo))
+      (((uint64_t)info->inode.hi << 32) | info->inode.lo))
     return failure(CPM_RANGE);
-  st->st_dev =
-      (dev_t)(((uint64_t)info.status.device.hi << 32) | info.status.device.lo);
-  st->st_nlink = (nlink_t)info.status.links;
-  st->st_uid = (uid_t)info.status.uid;
-  st->st_gid = (gid_t)info.status.gid;
-  if ((cpm_u32)st->st_nlink != info.status.links ||
-      (cpm_u32)st->st_uid != info.status.uid ||
-      (cpm_u32)st->st_gid != info.status.gid)
+  st->st_dev = (dev_t)(((uint64_t)info->device.hi << 32) | info->device.lo);
+  st->st_nlink = (nlink_t)info->links;
+  st->st_uid = (uid_t)info->uid;
+  st->st_gid = (gid_t)info->gid;
+  if ((cpm_u32)st->st_nlink != info->links ||
+      (cpm_u32)st->st_uid != info->uid || (cpm_u32)st->st_gid != info->gid)
     return failure(CPM_RANGE);
-  st->st_blksize = (blksize_t)info.status.block_size;
-  st->st_blocks = (blkcnt_t)(((uint64_t)info.status.blocks.hi << 32) |
-                             info.status.blocks.lo);
-  st->st_atime = (time_t)((int64_t)info.status.accessed.days * 86400 +
-                          info.status.accessed.seconds);
-  st->st_mtime = (time_t)((int64_t)info.status.modified.days * 86400 +
-                          info.status.modified.seconds);
-  st->st_ctime = (time_t)((int64_t)info.status.changed.days * 86400 +
-                          info.status.changed.seconds);
+  st->st_blksize = (blksize_t)info->block_size;
+  st->st_blocks =
+      (blkcnt_t)(((uint64_t)info->blocks.hi << 32) | info->blocks.lo);
+  st->st_atime =
+      (time_t)((int64_t)info->accessed.days * 86400 + info->accessed.seconds);
+  st->st_mtime =
+      (time_t)((int64_t)info->modified.days * 86400 + info->modified.seconds);
+  st->st_ctime =
+      (time_t)((int64_t)info->changed.days * 86400 + info->changed.seconds);
   return 0;
+}
+static int stat_descriptor(int fd, struct stat *st) {
+  cpm_fd_info info;
+  int r = cpm_fd_stat(files, fd, &info);
+  return r ? failure(r) : export_status(&info.status, st);
 }
 void *_sbrk(ptrdiff_t increment) {
   void *p = cpm_pc_sbrk(increment);
@@ -247,7 +255,8 @@ int _open(const char *path, int flags, ...) {
   va_list ap;
   if (!files)
     return failure(CPM_UNSUPPORTED);
-  if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC | O_NOCTTY))
+  if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC | O_NOCTTY |
+                O_NOFOLLOW | O_DIRECTORY))
     return failure(CPM_UNSUPPORTED);
   switch (flags & O_ACCMODE) {
   case O_RDONLY:
@@ -276,7 +285,11 @@ int _open(const char *path, int flags, ...) {
     native |= CPM_FD_TRUNCATE;
   if (flags & O_CLOEXEC)
     native |= CPM_FD_CLOEXEC;
-  r = cpm_fd_open(files, path, native, (cpm_u32)mode, &fd);
+  if (flags & O_NOFOLLOW)
+    native |= CPM_FD_NOFOLLOW;
+  if (flags & O_DIRECTORY)
+    native |= CPM_FD_DIRECTORY;
+  r = cpm_posix_open(files, path, native, (cpm_u32)mode, &fd);
   return r ? failure(r) : fd;
 }
 int dup(int fd) {
@@ -329,10 +342,242 @@ int _fcntl(int fd, int command, ...) {
   r = cpm_fd_flags(files, fd, &flags, 1);
   return r ? failure(r) : 0;
 }
-int _stat(const char *path, struct stat *st) {
-  (void)path;
-  (void)st;
-  set_error(ENOSYS);
+static int path_stat(const char *path, struct stat *st, int follow) {
+  cpm_file_status info;
+  int r = cpm_posix_stat(files, path, follow, &info);
+  return r ? failure(r) : export_status(&info, st);
+}
+int _stat(const char *path, struct stat *st) { return path_stat(path, st, 1); }
+int lstat(const char *path, struct stat *st) { return path_stat(path, st, 0); }
+int _mkdir(const char *path, mode_t mode) {
+  int r = cpm_posix_mkdir(files, path, (cpm_u32)mode);
+  return r ? failure(r) : 0;
+}
+int rmdir(const char *path) {
+  int r = cpm_posix_rmdir(files, path);
+  return r ? failure(r) : 0;
+}
+int chmod(const char *path, mode_t mode) {
+  int r = cpm_posix_chmod(files, path, (cpm_u32)mode);
+  return r ? failure(r) : 0;
+}
+int chdir(const char *path) {
+  int r = cpm_posix_chdir(files, path);
+  return r ? failure(r) : 0;
+}
+char *getcwd(char *buffer, size_t size) {
+  char *path = NULL;
+  size_t n;
+  int r = cpm_posix_getcwd(files, &path);
+  if (r) {
+    failure(r);
+    return NULL;
+  }
+  n = strlen(path) + 1;
+  if (!buffer) {
+    if (size && size < n) {
+      cpm_free(files, path);
+      set_error(ERANGE);
+      return NULL;
+    }
+    buffer = malloc(size ? size : n);
+    if (!buffer) {
+      cpm_free(files, path);
+      set_error(ENOMEM);
+      return NULL;
+    }
+  } else if (size < n) {
+    cpm_free(files, path);
+    set_error(ERANGE);
+    return NULL;
+  }
+  memcpy(buffer, path, n);
+  cpm_free(files, path);
+  return buffer;
+}
+int symlink(const char *target, const char *path) {
+  int r = cpm_posix_symlink(files, target, path);
+  return r ? failure(r) : 0;
+}
+ssize_t readlink(const char *path, char *buffer, size_t size) {
+  char *target = NULL;
+  size_t n;
+  int r;
+  if (!buffer || !size)
+    return failure(CPM_INVALID);
+  if (size > (size_t)PTRDIFF_MAX)
+    return failure(CPM_RANGE);
+  r = cpm_posix_readlink(files, path, &target);
+  if (r)
+    return failure(r);
+  n = strlen(target);
+  if (n > size)
+    n = size;
+  memcpy(buffer, target, n);
+  cpm_free(files, target);
+  return (ssize_t)n;
+}
+int _link(const char *source, const char *destination) {
+  int r = cpm_posix_link(files, source, destination);
+  return r ? failure(r) : 0;
+}
+struct cpm_newlib_directory {
+  cpm_context *context;
+  int descriptor;
+  struct dirent *entry;
+  size_t capacity;
+};
+static cpm_posix_directory *directory_stream(DIR *d) {
+  cpm_posix_directory *stream = NULL;
+  int r;
+  if (!d || d->context != files) {
+    set_error(EBADF);
+    return NULL;
+  }
+  r = cpm_fd_get_directory(files, d->descriptor, &stream);
+  if (r) {
+    failure(r);
+    return NULL;
+  }
+  return stream;
+}
+DIR *fdopendir(int fd) {
+  cpm_posix_directory *stream;
+  DIR *d;
+  int r = cpm_fd_get_directory(files, fd, &stream);
+  if (r) {
+    failure(r);
+    return NULL;
+  }
+  d = malloc(sizeof(*d));
+  if (!d) {
+    set_error(ENOMEM);
+    return NULL;
+  }
+  *d = (DIR){files, fd, NULL, 0};
+  return d;
+}
+DIR *opendir(const char *path) {
+  DIR *d;
+  int fd = _open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0)
+    return NULL;
+  d = fdopendir(fd);
+  if (!d) {
+    int saved = errno;
+    _close(fd);
+    set_error(saved);
+  }
+  return d;
+}
+int dirfd(DIR *d) { return directory_stream(d) ? d->descriptor : -1; }
+struct dirent *readdir(DIR *d) {
+  cpm_posix_directory *stream = directory_stream(d);
+  cpm_file_status info;
+  char *child;
+  const char *name, *base;
+  size_t start, n, a, total;
+  struct dirent *entry;
+  int r;
+  if (!stream)
+    return NULL;
+  start = cpm_posix_directory_tell(stream);
+  r = cpm_posix_directory_next(stream, &name);
+  if (r == CPM_END)
+    return NULL;
+  if (r) {
+    failure(r);
+    return NULL;
+  }
+  n = strlen(name);
+  a = sizeof(struct dirent);
+  if (n > SIZE_MAX - a - 1) {
+    failure(CPM_RANGE);
+    return NULL;
+  }
+  total = a + n + 1;
+  if (total > d->capacity) {
+    entry = realloc(d->entry, total);
+    if (!entry) {
+      cpm_posix_directory_seek(stream, start);
+      set_error(ENOMEM);
+      return NULL;
+    }
+    d->entry = entry;
+    d->capacity = total;
+  }
+  entry = d->entry;
+  memset(entry, 0, a);
+  memcpy(entry->d_name, name, n + 1);
+  entry->d_reclen = total;
+  if (cpm_posix_directory_tell(stream) > (size_t)INT64_MAX) {
+    failure(CPM_RANGE);
+    return NULL;
+  }
+  entry->d_off = (off_t)cpm_posix_directory_tell(stream);
+  base = cpm_posix_directory_path(stream);
+  a = strlen(base);
+  if (a <= SIZE_MAX - n - 2) {
+    child = malloc(a + n + 2);
+    if (child) {
+      memcpy(child, base, a);
+      child[a] = '/';
+      memcpy(child + a + 1, name, n + 1);
+      if (!cpm_posix_stat(files, child, 0, &info)) {
+        entry->d_ino = (ino_t)(((uint64_t)info.inode.hi << 32) | info.inode.lo);
+        entry->d_type = (unsigned char)((info.mode >> 12) & 15);
+      }
+      free(child);
+    }
+  }
+  return entry;
+}
+int closedir(DIR *d) {
+  int r;
+  if (!directory_stream(d))
+    return -1;
+  r = cpm_fd_close(files, d->descriptor);
+  free(d->entry);
+  free(d);
+  return r ? failure(r) : 0;
+}
+void rewinddir(DIR *d) {
+  cpm_posix_directory *stream = directory_stream(d);
+  int r;
+  if (stream) {
+    r = cpm_posix_directory_rewind(stream);
+    if (r)
+      failure(r);
+  }
+}
+long telldir(DIR *d) {
+  cpm_posix_directory *stream = directory_stream(d);
+  size_t n;
+  if (!stream)
+    return -1;
+  n = cpm_posix_directory_tell(stream);
+  if (n > (size_t)LONG_MAX)
+    return failure(CPM_RANGE);
+  return (long)n;
+}
+void seekdir(DIR *d, long location) {
+  cpm_posix_directory *stream = directory_stream(d);
+  int r;
+  if (stream) {
+    r = location < 0 ? CPM_INVALID
+                     : cpm_posix_directory_seek(stream, (size_t)location);
+    if (r)
+      failure(r);
+  }
+}
+/* Stop newlib's link/unlink rename fallback from partially mutating a name
+ * while POSIX inode lifetime and atomic replacement are not yet available. */
+int _rename_r(struct _reent *reent, const char *source,
+              const char *destination) {
+  (void)source;
+  (void)destination;
+  failure(CPM_UNSUPPORTED);
+  _REENT_ERRNO(reent) = ENOSYS;
   return -1;
 }
 int _unlink(const char *path) {

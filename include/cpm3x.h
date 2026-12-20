@@ -32,7 +32,7 @@ int cpm_time_decode(const cpm_u8 in[8], cpm_time *);
 enum { CPM_OK, CPM_END, CPM_INVALID, CPM_NOMEM, CPM_IO, CPM_UNSUPPORTED,
        CPM_RANGE, CPM_NOT_FOUND, CPM_EXISTS, CPM_READ_ONLY, CPM_ACCESS, CPM_BUSY,
        CPM_CORRUPT, CPM_DEADLOCK, CPM_OWNER_DEAD, CPM_LOOP, CPM_CROSS_DEVICE, CPM_NOT_DIRECTORY,
-       CPM_BAD_DESCRIPTOR, CPM_IS_DIRECTORY, CPM_NOT_SEEKABLE };
+       CPM_BAD_DESCRIPTOR, CPM_IS_DIRECTORY, CPM_NOT_SEEKABLE, CPM_NOT_EMPTY, CPM_NAME_TOO_LONG };
 enum { CPM_READ=1, CPM_WRITE=2, CPM_CREATE=4, CPM_TRUNCATE=8 };
 enum { CPM_INFO_DIRECTORY=1, CPM_INFO_READONLY=2, CPM_INFO_SYSTEM=4, CPM_INFO_ARCHIVE=8, CPM_INFO_SYMLINK=16 };
 typedef struct { cpm_offset size; unsigned flags; } cpm_file_info;
@@ -69,14 +69,18 @@ typedef struct {
     int (*seek)(void *, void *, cpm_offset);
     int (*size)(void *, void *, cpm_offset *);
     int (*file_status)(void *, void *, cpm_file_status *);
+    int (*path_status)(void *, const char *, cpm_file_status *); /* final link is not followed */
     int (*close)(void *, void *);
     int (*remove)(void *, const char *);
+    int (*remove_directory)(void *, const char *);
     int (*rename)(void *, const char *, const char *);
     int (*info)(void *, const char *, cpm_file_info *);
     int (*make_directory)(void *, const char *);
     int (*directory_open)(void *, const char *, void **);
     int (*directory_next)(void *, void *, const char **);
     int (*directory_close)(void *, void *);
+    int (*directory_rewind)(void *, void *);
+    int (*directory_status)(void *, void *, cpm_file_status *);
     int (*clock_get)(void *, cpm_time *);
     int (*clock_set)(void *, const cpm_time *); /* optional RTC; absent = process-local clock */
     int (*truncate)(void *, void *, cpm_offset);
@@ -118,6 +122,7 @@ struct cpm_context {
     void *session;
     struct cpm_vfs *vfs;
     struct cpm_fd_table *fds;
+    struct cpm_posix *posix;
     struct cpm_rsx_link *rsx;
     unsigned rsx_active;
 };

@@ -2,6 +2,8 @@
 #include "cpm3x_task.h"
 #include "cpm3x_host.h"
 #include "cpm3x_namespace.h"
+#include "cpm3x_vfs.h"
+#include "cpm3x_posix.h"
 #include "check.h"
 #include <stdint.h>
 #include <fenv.h>
@@ -73,6 +75,10 @@ int main(int argc,char **argv)
 {
     cpm_context root;cpm_process *a,*b;void *result;cpm_u32 uid,gid;
     CHECK(cpm_host_init(&root,".")==CPM_OK);
+    CHECK(cpm_vfs_enable(&root)==CPM_OK);
+    CHECK(cpm_posix_initialize(&root)==CPM_OK);
+    CHECK(cpm_posix_chdir(&root,"/usr")==CPM_OK);
+    { cpm_u32 previous;CHECK(cpm_fd_umask(&root,0027,&previous)==CPM_OK); }
     const cpm_task_arch *arch=cpm_task_arch_hosted();
 #ifdef CPM_HAVE_NATIVE_CONTEXT
     if(argc>1 && !strcmp(argv[1],"native")) arch=cpm_task_arch_native();
@@ -85,6 +91,15 @@ int main(int argc,char **argv)
     CHECK(cpm_process_create(scheduler,&root,1001,101,&b)==CPM_OK);
     cpm_process_credentials(b,&uid,&gid);CHECK(uid==1001 && gid==101);
     CHECK(cpm_process_context(a)!=cpm_process_context(b));
+    {
+        char *cwd=NULL;cpm_u32 mode;
+        CHECK(cpm_posix_getcwd(cpm_process_context(a),&cwd)==CPM_OK && !strcmp(cwd,"/usr"));
+        cpm_free(cpm_process_context(a),cwd);
+        CHECK(cpm_fd_creation_mode(cpm_process_context(a),0777,&mode)==CPM_OK && mode==0750);
+        CHECK(cpm_posix_chdir(cpm_process_context(a),"/var")==CPM_OK);
+        CHECK(cpm_posix_getcwd(cpm_process_context(b),&cwd)==CPM_OK && !strcmp(cwd,"/usr"));
+        cpm_free(cpm_process_context(b),cwd);
+    }
     CHECK(cpm_drive_writable(cpm_process_context(a),"A:")==CPM_READ_ONLY);
     CHECK(cpm_drive_writable(cpm_process_context(b),"A:")==CPM_READ_ONLY);
     CHECK(cpm_drive_protect(cpm_process_context(a),"A",0)==CPM_OK);

@@ -53,3 +53,10 @@ dup/dup2, независимые offsets для open, CLOEXEC, umask, seek/trunc
 inode metadata и подключение target-newlib stdio к VFS/ext4. Уточнённые границы
 этого этапа и оставшиеся POSIX-вызовы описаны в `posix.md`. Глобальная libc binding
 пока не заменяет контекст процесса при переключении планировщика.
+
+Этап POSIX namespace: виртуальные /, /usr, /var, /volumes, стандартные и OpenRC
+отображения на нативные inode, component-wise links/.., отдельный cwd и umask,
+stat/lstat, mkdir/chmod, opendir/readdir/dirfd и динамический dirent в newlib.
+Проверяется в собственном ядре QEMU, включая виртуальное имя тома 400 байт.
+Замена rename, время жизни unlink/open, inode-anchored cwd, UID/GID checks и
+процессный ABI всё ещё обязательны до приёмки BusyBox; полный POSIX не объявлен.

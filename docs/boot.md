@@ -103,3 +103,9 @@ ftruncate/fsync и stdio над ext4. Проверяется errno прямых 
 часов контекста через gettimeofday. Подробные границы — в `posix.md`.
 Сборка ядра сверяет fingerprint ABI-заголовков установленного sysroot и при
 необходимости пересобирает target-newlib; inode/dev_t имеют 64 бита, UID/GID — 32.
+
+POSIX-пробник newlib проверяет /bin и /usr/bin как один inode, mkdir/chdir/getcwd,
+symlink/readlink/stat/lstat, hard links и каталоги с настоящими fd. В отдельном
+временном контексте readdir проверяется на виртуальном имени тома 400 байт.
+Нативный образ не создаёт физические /etc или /usr. Исправлен ext4 rmdir:
+удаляется только пустой каталог, без рекурсивного удаления содержимого.

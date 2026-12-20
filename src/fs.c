@@ -27,7 +27,7 @@ static int sidecar(cpm_context *c, const char *path, const char *key, int make,
     return s;
   n = length(full);
   for (i = 0; i < n; ++i)
-    if (full[i] == '/' || full[i] == '\\')
+    if (full[i] == '/' || (!c->vfs && full[i] == '\\'))
       prefix = i + 1;
   if (prefix > SIZE_MAX - 143) {
     cpm_free(c, full);

@@ -9,7 +9,7 @@ option(CPM3X_EXT4 "Build the self-host ext4 block-device adapter" ON)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
-add_library(cpm3x_core STATIC kernel/console_fb.c src/fd.c src/vfs.c src/namespace.c src/rsx.c src/runtime.c src/time.c src/clock.c src/bdos.c src/search.c src/commands.c
+add_library(cpm3x_core STATIC kernel/console_fb.c src/posix.c src/fd.c src/vfs.c src/namespace.c src/rsx.c src/runtime.c src/time.c src/clock.c src/bdos.c src/search.c src/commands.c
   src/session.c src/sha256.c src/fs.c src/console.c src/bdos_ext.c src/text.c src/submit.c
   src/transaction.c src/pip.c src/editor.c src/redirect.c src/shell.c src/utilities.c src/hex.c)
 target_include_directories(cpm3x_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -103,6 +103,9 @@ if(CPM3X_TESTS)
       endif()
     endif()
     if(UNIX)
+      add_executable(test_posix tests/test_posix.c)
+      target_link_libraries(test_posix PRIVATE cpm3x_host)
+      add_test(NAME posix_namespace COMMAND test_posix)
       add_executable(test_fd tests/test_fd.c)
       target_link_libraries(test_fd PRIVATE cpm3x_host)
       add_test(NAME descriptors COMMAND test_fd)

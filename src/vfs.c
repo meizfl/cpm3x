@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_namespace.h"
 #include "cpm3x_vfs.h"
+#include "cpm3x_posix.h"
 #include "text.h"
 typedef struct binding {
   struct binding *next;
@@ -211,12 +212,12 @@ int cpm_vfs_path(cpm_context *c, const char *input, char **out) {
   mount_query q;
   const char *drive = c->current_drive, *suffix = input;
   char *cwd = NULL;
-  size_t n = 0, i;
+  size_t n = 0;
   int r;
   if (!c || !c->vfs || !input || !out)
     return CPM_INVALID;
   *out = NULL;
-  while (input[n] && input[n] != ':' && input[n] != '/' && input[n] != '\\')
+  while (input[n] && input[n] != ':' && input[n] != '/')
     ++n;
   if (input[n] == ':') {
     r = cpm_text_append(c, &name, input, n);
@@ -234,7 +235,7 @@ int cpm_vfs_path(cpm_context *c, const char *input, char **out) {
     r = cpm_text_string(c, &text, q.name);
   if (!r)
     r = cpm_text_string(c, &text, ":/");
-  if (!r && *suffix != '/' && *suffix != '\\') {
+  if (!r && *suffix != '/') {
     if (c->user_area) {
       r = cpm_text_string(c, &text, ".cpm3x-users/");
       if (!r)
@@ -259,14 +260,10 @@ int cpm_vfs_path(cpm_context *c, const char *input, char **out) {
       }
     }
   }
-  while (*suffix == '/' || *suffix == '\\')
+  while (*suffix == '/')
     ++suffix;
   if (!r)
     r = cpm_text_string(c, &text, suffix);
-  if (!r)
-    for (i = 0; i < text.length; ++i)
-      if (text.data[i] == '\\')
-        text.data[i] = '/';
   cpm_free(c, cwd);
   cpm_text_free(c, &name);
   if (r)
@@ -621,6 +618,31 @@ static int v_size(void *opaque, void *file, cpm_offset *size) {
              ? h->backend->size(cpm_filesystem(h->backend), h->native, size)
              : CPM_UNSUPPORTED;
 }
+static int v_path_status(void *opaque, const char *path, cpm_file_status *out) {
+  struct cpm_vfs *v = opaque;
+  route r = {0};
+  int result;
+  if (!out) return CPM_INVALID;
+  result = lookup(v, path, CPM_VFS_NOFOLLOW, NULL, &r, NULL);
+  if (!result)
+    result = r.backend->path_status
+                 ? r.backend->path_status(cpm_filesystem(r.backend), r.path, out)
+                 : CPM_UNSUPPORTED;
+  if (r.vfs) free_route(&r);
+  return result;
+}
+static int v_dir_rewind(void *opaque, void *directory) {
+  handle *h=valid(opaque,directory,1);
+  if(!h) return CPM_INVALID;
+  return h->backend->directory_rewind
+    ? h->backend->directory_rewind(cpm_filesystem(h->backend),h->native):CPM_UNSUPPORTED;
+}
+static int v_dir_status(void *opaque, void *directory, cpm_file_status *out) {
+  handle *h=valid(opaque,directory,1);
+  if(!h || !out) return CPM_INVALID;
+  return h->backend->directory_status
+    ? h->backend->directory_status(cpm_filesystem(h->backend),h->native,out):CPM_UNSUPPORTED;
+}
 static int v_file_status(void *opaque, void *file, cpm_file_status *out) {
   handle *h = valid(opaque, file, 0);
   if (!h || !out) return CPM_INVALID;
@@ -860,7 +882,20 @@ static int is_mount_root(struct cpm_vfs *v, const char *path) {
       return 1;
   return v->root && cpm_equal(v->root, path);
 }
-int cpm_vfs_remove(cpm_context *c, const char *path) {
+static int directory_pinned(struct cpm_vfs *v,route *r) {
+  cpm_file_status target,current;handle *h;int result;
+  for(h=v->handles;h;h=h->next) {
+    if(!h->directory || h->backend->directory_status!=r->backend->directory_status ||
+       cpm_filesystem(h->backend)!=cpm_filesystem(r->backend)) continue;
+    if(!r->backend->path_status || !h->backend->directory_status) return CPM_BUSY;
+    result=r->backend->path_status(cpm_filesystem(r->backend),r->path,&target);
+    if(!result) result=h->backend->directory_status(cpm_filesystem(h->backend),h->native,&current);
+    if(result) return result;
+    if(!cpm_offset_compare(target.device,current.device) && !cpm_offset_compare(target.inode,current.inode)) return CPM_BUSY;
+  }
+  return CPM_OK;
+}
+static int remove_node(cpm_context *c, const char *path,int directory_only) {
   struct cpm_vfs *v = c->vfs;
   route r = {0};
   char *canonical = NULL;
@@ -869,10 +904,13 @@ int cpm_vfs_remove(cpm_context *c, const char *path) {
   if (!v || !path)
     return CPM_INVALID;
   result = lookup(v, path, CPM_VFS_NOFOLLOW, &canonical, &r, &info);
+  if(!result && directory_only && !(info.flags&CPM_INFO_DIRECTORY)) result=CPM_NOT_DIRECTORY;
   if (!result && is_mount_root(v, canonical))
     result = CPM_BUSY;
   if (!result && (info.flags & CPM_INFO_DIRECTORY))
     result = cwd_busy(c, canonical);
+  if (!result && (info.flags & CPM_INFO_DIRECTORY))
+    result = directory_pinned(v,&r);
   if (!result && r.readonly)
     result = CPM_READ_ONLY;
   if (!result && !(info.flags & CPM_INFO_SYMLINK) &&
@@ -884,7 +922,10 @@ int cpm_vfs_remove(cpm_context *c, const char *path) {
     if (!result)
       result = cpm_authorize(c, canonical, 4);
   }
-  if (!result)
+  if(!result && directory_only)
+    result=r.backend->remove_directory
+      ?r.backend->remove_directory(cpm_filesystem(r.backend),r.path):CPM_UNSUPPORTED;
+  else if (!result)
     result = r.backend->remove
                  ? r.backend->remove(cpm_filesystem(r.backend), r.path)
                  : CPM_UNSUPPORTED;
@@ -896,6 +937,11 @@ int cpm_vfs_remove(cpm_context *c, const char *path) {
   if (r.vfs)
     free_route(&r);
   return result;
+}
+int cpm_vfs_remove(cpm_context *c,const char *path) { return remove_node(c,path,0); }
+int cpm_vfs_rmdir(cpm_context *c,const char *path) { return remove_node(c,path,1); }
+static int v_rmdir(void *opaque,const char *path) {
+  return cpm_vfs_rmdir(((struct cpm_vfs *)opaque)->context,path);
 }
 static int v_remove(void *opaque, const char *path) {
   return cpm_vfs_remove(((struct cpm_vfs *)opaque)->context, path);
@@ -1067,7 +1113,7 @@ static int check_cwd(void *opaque, const char *name, const char *root) {
 static int cwd_busy(cpm_context *c, const char *path) {
   cwd_check check = {c, path, 0};
   int r = cpm_visit_mounts(c, check_cwd, &check);
-  return r ? r : check.busy ? CPM_BUSY : CPM_OK;
+  return r ? r : check.busy ? CPM_BUSY : cpm_posix_path_busy(c,path);
 }
 int cpm_vfs_mount_check(cpm_context *c, const char *drive) {
   handle *h;
@@ -1304,15 +1350,19 @@ int cpm_vfs_enable(cpm_context *c) {
   p->seek = v_seek;
   p->size = v_size;
   p->file_status = v_file_status;
+  p->path_status = v_path_status;
   p->close = v_close;
   p->info = v_info;
   p->link_info = v_link_info;
   p->make_directory = v_mkdir;
   p->remove = v_remove;
+  p->remove_directory = v_rmdir;
   p->rename = v_rename;
   p->directory_open = v_dir_open;
   p->directory_next = v_dir_next;
   p->directory_close = v_dir_close;
+  p->directory_rewind = v_dir_rewind;
+  p->directory_status = v_dir_status;
   p->truncate = v_truncate;
   p->flush = v_flush;
   p->disk_info = v_disk;

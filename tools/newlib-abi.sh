@@ -6,5 +6,6 @@ cd "$project"
 cksum vendor/newlib/newlib/libc/include/machine/_types.h \
       vendor/newlib/newlib/libc/include/sys/_types.h \
       vendor/newlib/newlib/libc/include/sys/stat.h \
+      vendor/newlib/newlib/libc/include/sys/dirent.h \
       vendor/newlib/newlib/libc/include/sys/config.h \
       tools/build-newlib.sh | cksum

@@ -6,7 +6,7 @@ CFLAGS = -O2 -std=c99 -Wall -Wextra -Wpedantic
 LDFLAGS =
 HOSTED = 1
 HEADERS = $(wildcard include/*.h) src/session.h src/text.h
-CORE = src/fd.o src/vfs.o kernel/console_fb.o src/namespace.o src/rsx.o src/runtime.o src/time.o src/clock.o src/bdos.o src/search.o src/commands.o src/session.o src/sha256.o src/fs.o src/console.o src/bdos_ext.o src/text.o src/submit.o src/transaction.o src/pip.o src/editor.o src/redirect.o src/shell.o src/utilities.o src/hex.o
+CORE = src/posix.o src/fd.o src/vfs.o kernel/console_fb.o src/namespace.o src/rsx.o src/runtime.o src/time.o src/clock.o src/bdos.o src/search.o src/commands.o src/session.o src/sha256.o src/fs.o src/console.o src/bdos_ext.o src/text.o src/submit.o src/transaction.o src/pip.o src/editor.o src/redirect.o src/shell.o src/utilities.o src/hex.o
 ifeq ($(HOSTED),1)
 all: libcpm3x.a cpm3x HELLO.COM SORTFL.COM KILLDU.COM TOHEX.COM FROMHEX.COM
 else

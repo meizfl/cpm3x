@@ -9,6 +9,7 @@
 #include "cpm3x_vfs.h"
 #include "cpm3x_newlib.h"
 #include <fcntl.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -413,7 +414,7 @@ static int task_test(cpm_context *context) {
 }
 /* Exercise the actual target libc, not the hosted adapter. */
 static int file_test(cpm_context *context) {
-  const char *path = "A:/Temp/LibcProbe.tmp";
+  const char *path = "/tmp/LibcProbe.tmp";
   int fd = -1, alias = -1, r = CPM_OK;
   char text[8] = {0};
   struct stat st;
@@ -461,7 +462,81 @@ static int file_test(cpm_context *context) {
     if (!r && (shifted.tv_sec - before.tv_sec < 86400 ||
                shifted.tv_sec - before.tv_sec > 86402)) r = CPM_CORRUPT;
   }
-  if (!r) r = cpm_remove(context, path);
+  if (!r) r = cpm_remove(context, "A:/Temp/LibcProbe.tmp");
+  return r;
+}
+static int namespace_error(const char *operation) {
+  printf("POSIX probe %s failed: errno %d\n",operation,errno);return CPM_IO;
+}
+static int long_directory_test(cpm_context *parent) {
+  cpm_context child;char label[401];DIR *directory=NULL;struct dirent *entry;
+  int r,initialized=0,bound=0,found=0,restored;
+  memset(label,'v',sizeof(label)-1);label[sizeof(label)-1]=0;
+  r=cpm_init(&child,&parent->platform);initialized=!r;
+  if(!r) r=cpm_mount(&child,"A","/");
+  if(!r) r=cpm_mount(&child,label,"/");
+  if(!r) r=cpm_vfs_enable(&child);
+  if(!r) { r=cpm_newlib_bind(&child);bound=!r; }
+  if(!r) {
+    directory=opendir("/volumes");if(!directory) r=CPM_IO;
+  }
+  if(!r) {
+    while((entry=readdir(directory))!=NULL)
+      if(!strcmp(entry->d_name,label)) {
+        if(entry->d_reclen<sizeof(struct dirent)+sizeof(label)) r=CPM_CORRUPT;
+        ++found;
+      }
+    if(found!=1) r=CPM_CORRUPT;
+  }
+  if(directory && closedir(directory)) r=CPM_IO;
+  if(bound) { restored=cpm_newlib_bind(parent);if(!r) r=restored; }
+  if(initialized) cpm_destroy(&child);
+  return r;
+}
+static int namespace_test(cpm_context *context) {
+  struct stat a,b;char cwd[80],target[80];int fd,r=CPM_OK,found=0;
+  DIR *directory;struct dirent *entry;FILE *stream;
+  if(stat("/bin",&a) || stat("/usr/bin",&b) || a.st_ino!=b.st_ino || a.st_dev!=b.st_dev)
+    return CPM_CORRUPT;
+  if(mkdir("/tmp/PosixProbe",0700)) return namespace_error("mkdir");
+  if(chdir("/tmp/PosixProbe")) return namespace_error("chdir");
+  if(!getcwd(cwd,sizeof(cwd)) || strcmp(cwd,"/tmp/PosixProbe")) return namespace_error("getcwd");
+  stream=fopen("probe","w");if(!stream) return namespace_error("fopen");
+  if(fwrite("posix ext4",1,10,stream)!=10) r=CPM_IO;
+  if(fclose(stream)) r=CPM_IO;
+  if(!r && (rename("probe","must-not-appear")!=-1 || errno!=ENOSYS)) r=CPM_CORRUPT;
+  if(!r && (stat("must-not-appear",&a)!=-1 || errno!=ENOENT)) r=CPM_CORRUPT;
+  if(!r && symlink("/tmp/PosixProbe","/tmp/PosixLink")) r=namespace_error("symlink");
+  if(!r && link("probe","alias")) r=namespace_error("link");
+  if(!r && (stat("/tmp/PosixLink",&a) || !S_ISDIR(a.st_mode) ||
+            lstat("/tmp/PosixLink",&b) || !S_ISLNK(b.st_mode) ||
+            readlink("/tmp/PosixLink",target,sizeof(target))!=(ssize_t)(sizeof("/tmp/PosixProbe")-1) ||
+            memcmp(target,"/tmp/PosixProbe",sizeof("/tmp/PosixProbe")-1))) r=CPM_CORRUPT;
+  if(!r) {
+    fd=open("/tmp/PosixLink/probe",O_RDONLY|O_NOFOLLOW);
+    if(fd<0) r=namespace_error("open through link");
+    else { if(fstat(fd,&a) || a.st_nlink!=2 || a.st_size!=10) r=CPM_CORRUPT;close(fd); }
+  }
+  if(!r) {
+    directory=opendir("/tmp/PosixProbe");
+    if(!directory) r=namespace_error("opendir");
+    else {
+      if(fstat(dirfd(directory),&a) || !S_ISDIR(a.st_mode)) r=CPM_CORRUPT;
+      while((entry=readdir(directory))!=NULL)
+        if(!strcmp(entry->d_name,"probe") || !strcmp(entry->d_name,"alias")) ++found;
+      if(found!=2) r=CPM_CORRUPT;
+      rewinddir(directory);
+      if(telldir(directory)!=0 || !readdir(directory) || telldir(directory)!=1) r=CPM_CORRUPT;
+      if(closedir(directory)) r=CPM_IO;
+    }
+  }
+  if(chdir("/")) r=CPM_IO;
+  if(!r && (rmdir("/tmp/PosixProbe")!=-1 || errno!=ENOTEMPTY)) r=CPM_CORRUPT;
+  if(!r) r=cpm_remove(context,"A:/Temp/PosixProbe/probe");
+  if(!r) r=cpm_remove(context,"A:/Temp/PosixProbe/alias");
+  if(!r) r=cpm_remove(context,"A:/Temp/PosixLink");
+  if(!r && rmdir("/tmp/PosixProbe")) r=CPM_IO;
+  if(!r) r=long_directory_test(context);
   return r;
 }
 void cpm_kernel_start(uint32_t magic, uint32_t information) {
@@ -542,6 +617,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = file_test(&context);
   if (!r)
     puts("CPM3X VFS LIBC PASS: descriptors, dup, 64-bit seek and stdio on ext4");
+  if (!r)
+    r = namespace_test(&context);
+  if (!r)
+    puts("CPM3X POSIX NAMESPACE PASS: aliases, cwd, links, stat and directory streams");
   if (!r) {
     const char *args[] = {"SUBMIT", "A:/System/Config/Startup.SUB"};
     r = cpm_command(&context, 2, args);

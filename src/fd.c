@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_fd.h"
+#include "cpm3x_posix.h"
 typedef struct description {
   void *file;
   size_t references;
@@ -53,7 +54,9 @@ static void insert(cpm_context *c, descriptor *d) {
 static int release(cpm_context *c, description *o) {
   int r = CPM_OK;
   if (!--o->references) {
-    if (o->type == CPM_FD_REGULAR)
+    if (o->type == CPM_FD_DIRECTORY_TYPE)
+      r = cpm_posix_directory_close(o->file);
+    else if (o->type == CPM_FD_REGULAR)
       r = c->platform.close(cpm_filesystem(&c->platform), o->file);
     cpm_free(c, o);
   }
@@ -170,6 +173,46 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
   *d = (descriptor){NULL, o, number, flags & CPM_FD_CLOEXEC};
   insert(c, d);
   *out = number;
+  return CPM_OK;
+}
+int cpm_fd_adopt_directory(cpm_context *c, cpm_posix_directory *stream,
+                           unsigned flags, int *out) {
+  descriptor *d;
+  description *o;
+  int r, number;
+  if (!c || !c->fds || !stream || !out)
+    return CPM_INVALID;
+  r = unused(c, 0, &number);
+  if (r)
+    return r;
+  d = allocate(c, sizeof(*d));
+  o = allocate(c, sizeof(*o));
+  if (!d || !o) {
+    cpm_free(c, d);
+    cpm_free(c, o);
+    return CPM_NOMEM;
+  }
+  *o = (description){stream, 1, {0, 0}, CPM_FD_READ, CPM_FD_DIRECTORY_TYPE};
+  *d = (descriptor){NULL, o, number, flags & CPM_FD_CLOEXEC};
+  insert(c, d);
+  *out = number;
+  return CPM_OK;
+}
+int cpm_fd_get_directory(cpm_context *c, int fd, cpm_posix_directory **out) {
+  descriptor *d = find(c, fd);
+  if (!d)
+    return CPM_BAD_DESCRIPTOR;
+  if (!out)
+    return CPM_INVALID;
+  if (d->open->type != CPM_FD_DIRECTORY_TYPE)
+    return CPM_NOT_DIRECTORY;
+  *out = d->open->file;
+  return CPM_OK;
+}
+int cpm_fd_creation_mode(cpm_context *c, cpm_u32 mode, cpm_u32 *out) {
+  if (!c || !c->fds || !out)
+    return CPM_INVALID;
+  *out = mode & ~c->fds->mask;
   return CPM_OK;
 }
 int cpm_fd_umask(cpm_context *c, cpm_u32 mask, cpm_u32 *previous) {
@@ -296,6 +339,8 @@ static int transfer(cpm_context *c, int fd, void *data, size_t size,
   if (!size)
     return CPM_OK;
   o = d->open;
+  if (o->type == CPM_FD_DIRECTORY_TYPE)
+    return CPM_IS_DIRECTORY;
   p = &c->platform;
   if (o->type == CPM_FD_CHARACTER) {
     if (writing) {
@@ -352,7 +397,7 @@ int cpm_fd_seek(cpm_context *c, int fd, cpm_offset magnitude, int negative,
     return CPM_BAD_DESCRIPTOR;
   if (!result)
     return CPM_INVALID;
-  if (d->open->type == CPM_FD_CHARACTER)
+  if (d->open->type != CPM_FD_REGULAR)
     return CPM_NOT_SEEKABLE;
   if (origin == CPM_FD_SEEK_CURRENT)
     base = d->open->position;
@@ -400,6 +445,8 @@ int cpm_fd_stat(cpm_context *c, int fd, cpm_fd_info *info) {
     info->status.links = 1;
     return CPM_OK;
   }
+  if (info->type == CPM_FD_DIRECTORY_TYPE)
+    return cpm_posix_directory_stat(d->open->file, &info->status);
   return c->platform.file_status
              ? c->platform.file_status(cpm_filesystem(&c->platform),
                                        d->open->file, &info->status)
@@ -420,6 +467,8 @@ int cpm_fd_flush(cpm_context *c, int fd) {
     return CPM_BAD_DESCRIPTOR;
   if (d->open->type == CPM_FD_CHARACTER)
     return CPM_INVALID;
+  if (d->open->type == CPM_FD_DIRECTORY_TYPE)
+    return CPM_UNSUPPORTED;
   return c->platform.flush
              ? c->platform.flush(cpm_filesystem(&c->platform), d->open->file)
              : CPM_UNSUPPORTED;

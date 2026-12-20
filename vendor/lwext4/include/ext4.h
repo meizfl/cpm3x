@@ -399,6 +399,7 @@ struct ext4_file_status {
     int64_t times[3]; /* access, modification, inode change */
 };
 int ext4_file_status(ext4_file *, struct ext4_file_status *);
+int ext4_path_status(const char *, struct ext4_file_status *, uint32_t *);
 
 
 /**@brief Get inode of file/directory/link.
@@ -605,6 +606,8 @@ int ext4_removexattr(const char *path, const char *name, size_t name_len);
  *
  * @return  Standard error code.*/
 int ext4_dir_rm(const char *path);
+/* CPM3X: nonrecursive empty-directory removal. */
+int ext4_dir_rmdir(const char *path);
 
 /**@brief Rename/move directory.
  *

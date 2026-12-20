@@ -158,10 +158,18 @@ seeks through VFS. The native kernel connects target-newlib file calls and stdio
 to this layer and tests them on ext4 during boot. The target ABI uses 64-bit
 inode/device identities and 32-bit UID/GID values.
 
-Paths are still native (`A:/...`). POSIX aliases, append mode, directory
-streams, pipes, process execution, ownership enforcement and thread-aware libc
-bindings remain unfinished. See [POSIX progress](docs/posix.md) for the exact
-contract and limitations. BusyBox has not yet been ported or executed.
+Target-newlib uses a separate POSIX pathname view: `/etc`, `/bin`, `/usr`,
+`/var`, OpenRC aliases and `/volumes/<drive>` address the same VFS objects.
+Component-wise lookup, stat/lstat, links, POSIX cwd, mkdir/chmod and directory
+streams with real descriptors are implemented. The native API still uses
+`A:/...`; native BDOS/CCP cwd and USER areas are independent of POSIX cwd.
+Modern VFS paths use `/` as their separator; backslash is an ordinary filename
+byte. The older hosted compatibility normalizer retains its legacy behavior.
+
+Append mode, POSIX unlink/rename lifetime, pipes, process execution, ownership
+enforcement and thread-aware libc bindings remain unfinished. See
+[POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
+has not yet been ported or executed.
 
 ## Time beyond 2038
 

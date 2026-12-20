@@ -1,6 +1,6 @@
 # POSIX subsystem progress
 
-The descriptor layer is the first part of the POSIX subsystem. It runs in
+The descriptor and pathname layers implement the filesystem foundation of the POSIX subsystem. It runs in
 portable C99 over the same VFS used by native CP/M calls. It does not use a
 Linux kernel or a host's file descriptor table.
 
@@ -13,10 +13,11 @@ fixed array or historical CP/M file-count limit. Allocation, the target's
 `INT_MAX`, backend storage limits and signed 64-bit file offsets remain real
 limits.
 
-Each open description owns one VFS handle, access mode and file position.
+Each file open description owns one VFS handle, access mode and file position.
 `dup` and `dup2` share that description and position; separate opens do not.
 Only closing the last alias closes the backend handle. Descriptor flags are
-independent, including close-on-exec. `cpm_fd_close_exec()` is provided for a
+independent, including close-on-exec. Directory descriptions share their stream cursor
+when duplicated. `cpm_fd_close_exec()` is provided for a
 future image-replacement implementation; there is no native exec loader yet.
 
 Implemented operations include exclusive creation, creation permissions with
@@ -41,7 +42,17 @@ ABI fingerprint and rebuilds target-newlib when its ABI headers change.
 The native PC kernel binds its initial context using `cpm_newlib_bind()`.
 Actual newlib `open`, read/write, close, lseek, fstat, isatty, dup/dup2,
 ftruncate, fsync, umask and the F_GETFD/F_SETFD/F_DUPFD fcntl operations use the
-shared descriptor layer. Standard I/O therefore uses ext4 through VFS. Direct
+shared descriptor layer. Path stat/lstat, mkdir/rmdir, chmod, chdir/getcwd, symlink,
+readlink and regular-file hard links use the POSIX pathname layer. The native
+`cpm_fd_open()` interface remains available with native paths.
+
+`opendir`, fdopendir, readdir, closedir, rewinddir, seekdir, telldir and dirfd
+use actual directory descriptors. The target dirent ABI has a dynamically sized
+name, a size_t record length and a 64-bit inode number. The kernel probe tests
+a 400-byte virtual volume name through the real newlib directory interface.
+Rewind rebuilds the directory snapshot and reflects entries created since open.
+Closing the last duplicated directory descriptor closes its backend handle.
+ Standard I/O therefore uses ext4 through VFS. Direct
 public calls and newlib reentrant wrappers receive consistent errno values.
 After binding, gettimeofday uses the context clock, including its software
 offset, with 64-bit Unix seconds.
@@ -54,26 +65,64 @@ state. New scheduler processes start without inherited descriptor tables;
 this is not fork. Cooperative calls are serialized; preemptive/SMP locking
 will be needed before those modes are enabled.
 
+## POSIX pathname view
+
+The accepted filesystem mappings are implemented directly over the shared VFS:
+`/etc` maps to `A:/System/Config`, `/bin` and `/usr/bin` share
+`A:/System/Bin`, and the other standard aliases follow the architecture table.
+`/`, `/usr`, `/var` and `/volumes` are virtual directories. Logical drives are
+available under `/volumes/<drive>`. OpenRC's init.d, runlevels, conf.d, rc.conf
+and openrc runtime paths have their specified mappings. No UNIX hierarchy is
+created on the native volume, and aliases report the real backing inode/device.
+
+Lookup processes components in order, following each link before evaluating
+subsequent `..`. A non-directory before `..` fails. Trailing slashes require a
+directory, including for lstat. O_NOFOLLOW rejects a final link; O_DIRECTORY
+requires a directory. Link loops are bounded at 40 expansions. Absolute and
+relative link targets are interpreted in the caller's pathname view. POSIX
+never treats a colon as a drive prefix: use `/volumes/A/...` to address A:.
+Backslash is a filename byte, not a POSIX separator. Native and POSIX views
+share link text and inode data; link interpretation is namespace-dependent,
+as with relative links across bind-mounted views.
+
+POSIX cwd is per context and independent of native drive cwd and USER areas.
+Child scheduler contexts clone POSIX cwd and umask but do not inherit open
+descriptor tables. A cwd directory is pinned. Native VFS operations currently
+refuse to rename/remove a directory containing this context's cwd. An external
+host rename is detected by inode/device identity and fails rather than entering
+a replacement directory. Full inode-anchored cwd and fchdir semantics across
+renames remain to be implemented; this conservative behavior is not a claim of
+complete POSIX process filesystem semantics.
+
+Path buffers and directory names are dynamically sized. Tests exercise paths
+over 1024 bytes and block-backed links on 1 KiB and 4 KiB ext4. The ext4 adapter
+requires a symlink target plus NUL to fit in one filesystem block; oversized
+targets fail before a directory entry is created. This does not impose that
+limit on full pathname traversal. Directory removal now uses a nonrecursive
+empty-directory operation; a nonempty directory is left intact. It refuses
+symbolic links even with trailing slashes, rejects terminal dot components,
+and uses a typed backend rmdir operation instead of generic file removal.
+Open directory handles pin their inode; ext4 tracks them across contexts and
+returns EBUSY rather than freeing an inode still used by a directory stream.
+
 ## Remaining work
 
-Paths passed to this layer are **native VFS paths**, for example
-`A:/System/Config/file`. POSIX `/etc`, `/usr`, `/var`, virtual directories and
-POSIX cwd/root semantics are not implemented yet. Native USER-area behavior
-still applies to relative paths. No extra UNIX tree is created.
-
-Directories cannot yet be opened as descriptors. O_APPEND, O_NOFOLLOW,
-O_DIRECTORY, nonblocking I/O and other unsupported open flags fail explicitly.
-Path stat/lstat, POSIX unlink/rename, directory streams, pipes, poll/select,
-signals, fork/spawn/exec, descriptor inheritance and thread-aware libc state
-remain unfinished. In particular, ext4 removal while an inode is open does
-not yet provide POSIX unlink lifetime; do not infer it from hosted behavior.
-The existing native CP/M file-removal API is not advertised as POSIX unlink.
-Console descriptors currently use board console callbacks, without POSIX
-terminal line discipline or termios.
+O_APPEND, nonblocking I/O and other unsupported open flags still fail explicitly.
+Newlib's generic link/unlink rename fallback is overridden: until replacing
+rename is implemented, it fails with ENOSYS without creating a second name.
+POSIX unlink lifetime, replacing rename, directory-relative *at calls, fchdir,
+readdir_r/scandir, pipes, poll/select, signals, fork/spawn/exec, descriptor
+inheritance and thread-aware libc state remain unfinished. In particular,
+ext4 removal while an inode is open does not yet provide POSIX unlink lifetime;
+do not infer it from hosted behavior. The native CP/M removal API is not
+advertised as POSIX unlink. POSIX UID/GID search/access checks and ownership
+mutation are also unfinished. Console descriptors use board console callbacks,
+without POSIX terminal line discipline or termios.
 
 The native kernel's boot probe exercises real target-newlib stdio, shared dup
 offsets, fcntl flags, sparse writes beyond 4 GiB, fstat metadata and truncation
-on its ext4 RAM disk. The common descriptor tests run on both hosted files and
+on its ext4 RAM disk. A second probe covers POSIX aliases, cwd, stat/lstat,
+links, directory descriptors and dynamically sized dirent names. The common descriptor tests run on both hosted files and
 ext4, followed by an independent e2fsck check of the image. QEMU BIOS and UEFI
 exercise the same ISO; other architectures currently have compile checks for
 the common descriptor code, not target-newlib execution coverage.

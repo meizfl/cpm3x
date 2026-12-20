@@ -12,19 +12,28 @@ enum {
   CPM_FD_CREATE = 4,
   CPM_FD_EXCLUSIVE = 8,
   CPM_FD_TRUNCATE = 16,
-  CPM_FD_CLOEXEC = 32
+  CPM_FD_CLOEXEC = 32,
+  /* Path-view flags are consumed by cpm_posix_open, not native fd_open. */
+  CPM_FD_DIRECTORY = 64,
+  CPM_FD_NOFOLLOW = 128
 };
 enum { CPM_FD_SEEK_SET, CPM_FD_SEEK_CURRENT, CPM_FD_SEEK_END };
-enum { CPM_FD_REGULAR, CPM_FD_CHARACTER };
+enum { CPM_FD_REGULAR, CPM_FD_CHARACTER, CPM_FD_DIRECTORY_TYPE };
 typedef struct {
   cpm_file_status status;
   unsigned type;
 } cpm_fd_info;
+struct cpm_posix_directory;
+/* adopt consumes the stream only on success; get_directory borrows it. */
+int cpm_fd_adopt_directory(cpm_context *, struct cpm_posix_directory *,
+                           unsigned, int *);
+int cpm_fd_get_directory(cpm_context *, int, struct cpm_posix_directory **);
 int cpm_fd_initialize(cpm_context *);
 void cpm_fd_destroy(cpm_context *);
 int cpm_fd_open(cpm_context *, const char *, unsigned flags,
                 cpm_u32 creation_mode, int *fd);
 int cpm_fd_close(cpm_context *, int fd);
+int cpm_fd_creation_mode(cpm_context *, cpm_u32, cpm_u32 *);
 int cpm_fd_umask(cpm_context *, cpm_u32 mask, cpm_u32 *previous);
 int cpm_fd_dup(cpm_context *, int fd, int minimum, int cloexec, int *out);
 int cpm_fd_dup2(cpm_context *, int fd, int destination);

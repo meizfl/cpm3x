@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct dir_handle;
 struct cpm_ext4 {
   cpm_platform original;
   cpm_platform *owner;
@@ -21,6 +22,7 @@ struct cpm_ext4 {
   struct ext4_blockdev_iface interface;
   char name[24], mount[28];
   size_t handles;
+  struct dir_handle *directories;
   cpm_u32 identity;
   int read_only, journal;
 };
@@ -32,7 +34,8 @@ typedef struct {
   char *path;
   int dirty;
 } file_handle;
-typedef struct {
+typedef struct dir_handle {
+  struct dir_handle *next;
   ext4_dir dir;
   cpm_ext4 *fs;
   char name[256];
@@ -57,6 +60,12 @@ static int status(int e) {
     return CPM_NOMEM;
   case EINVAL:
     return CPM_INVALID;
+  case ENOTEMPTY:
+    return CPM_NOT_EMPTY;
+  case EISDIR:
+    return CPM_IS_DIRECTORY;
+  case ENOTDIR:
+    return CPM_NOT_DIRECTORY;
   case EROFS:
     return CPM_READ_ONLY;
   case EPERM:
@@ -121,10 +130,10 @@ static char *path_for(cpm_ext4 *fs, const char *path) {
     return NULL;
   memcpy(p, fs->mount, a);
   while (path[i]) {
-    while (path[i] == '/' || path[i] == '\\')
+    while (path[i] == '/')
       ++i;
     start = i;
-    while (path[i] && path[i] != '/' && path[i] != '\\')
+    while (path[i] && path[i] != '/')
       ++i;
     len = i - start;
     if (!len || (len == 1 && path[start] == '.'))
@@ -384,23 +393,34 @@ static int e_size(void *o, void *file, cpm_offset *out) {
   *out = narrow(ext4_fsize(&h->file));
   return CPM_OK;
 }
+static int e_status_fill(cpm_ext4 *fs, cpm_u32 inode,
+                         const struct ext4_file_status *native, cpm_file_status *out) {
+  int r;
+  *out = (cpm_file_status){0};
+  out->size = narrow(native->size);out->blocks = narrow(native->blocks);
+  out->inode.lo = inode;out->device.lo = fs->identity;
+  out->mode = native->mode;out->links = native->links;
+  out->uid = native->uid;out->gid = native->gid;out->block_size = native->block_size;
+  r = split_time(native->times[0], &out->accessed);
+  if (!r) r = split_time(native->times[1], &out->modified);
+  if (!r) r = split_time(native->times[2], &out->changed);
+  return r;
+}
 static int e_file_status(void *o, void *file, cpm_file_status *out) {
   file_handle *h = file;
   struct ext4_file_status native;
+  int r = status(ext4_file_status(&h->file, &native));
+  return r ? r : e_status_fill(o, h->file.inode, &native, out);
+}
+static int e_path_status(void *o, const char *path, cpm_file_status *out) {
+  struct ext4_file_status native;
+  uint32_t inode;
+  char *p = path_for(o, path);
   int r;
-  (void)o;
-  r = status(ext4_file_status(&h->file, &native));
-  if (r) return r;
-  *out = (cpm_file_status){0};
-  out->size = narrow(native.size);out->blocks = narrow(native.blocks);
-  out->inode.lo = h->file.inode;
-  out->device.lo = h->fs->identity;
-  out->mode = native.mode;out->links = native.links;
-  out->uid = native.uid;out->gid = native.gid;out->block_size = native.block_size;
-  r = split_time(native.times[0], &out->accessed);
-  if (!r) r = split_time(native.times[1], &out->modified);
-  if (!r) r = split_time(native.times[2], &out->changed);
-  return r;
+  if (!p) return CPM_NOMEM;
+  r = status(ext4_path_status(p, &native, &inode));
+  free(p);
+  return r ? r : e_status_fill(o, inode, &native, out);
 }
 static int e_truncate(void *o, void *file, cpm_offset size) {
   file_handle *h = file;
@@ -437,16 +457,21 @@ static int e_close(void *o, void *file) {
   free(h);
   return r ? r : closed;
 }
-static int e_remove(void *o, const char *path) {
-  char *p = path_for(o, path);
-  int r;
-  if (!p)
-    return CPM_NOMEM;
-  /* fremoval refuses nonempty directories; never recursively removes. */
-  r = ext4_fremove(p);
-  free(p);
-  return status(r);
+static int e_remove_kind(void *o,const char *path,int directory_only) {
+  cpm_ext4 *fs=o;cpm_file_info info={0};char *p;int r=e_info(o,path,&info);
+  if(r) return r;
+  if(directory_only && !(info.flags&CPM_INFO_DIRECTORY)) return CPM_NOT_DIRECTORY;
+  if((info.flags&CPM_INFO_DIRECTORY) && fs->directories) {
+    cpm_file_status st;dir_handle *h;
+    r=e_path_status(o,path,&st);if(r) return r;
+    for(h=fs->directories;h;h=h->next) if(h->dir.f.inode==st.inode.lo) return CPM_BUSY;
+  }
+  p=path_for(fs,path);if(!p) return CPM_NOMEM;
+  r=(info.flags&CPM_INFO_DIRECTORY)?ext4_dir_rmdir(p):ext4_fremove(p);
+  free(p);return status(r);
 }
+static int e_remove(void *o,const char *path) { return e_remove_kind(o,path,0); }
+static int e_rmdir(void *o,const char *path) { return e_remove_kind(o,path,1); }
 static int e_rename(void *o, const char *from, const char *to) {
   char *a = path_for(o, from), *b = path_for(o, to);
   int r;
@@ -491,9 +516,21 @@ static int e_dir_open(void *o, const char *path, void **out) {
     return status(r);
   }
   h->fs = fs;
+  h->next=fs->directories;fs->directories=h;
   ++fs->handles;
   *out = h;
   return CPM_OK;
+}
+static int e_dir_rewind(void *o, void *directory) {
+  dir_handle *h=directory;int r;(void)o;
+  r=status(ext4_file_refresh(&h->dir.f));
+  if(!r) ext4_dir_entry_rewind(&h->dir);
+  return r;
+}
+static int e_dir_status(void *o, void *directory, cpm_file_status *out) {
+  dir_handle *h=directory;struct ext4_file_status native;
+  int r=status(ext4_file_status(&h->dir.f,&native));
+  return r?r:e_status_fill(o,h->dir.f.inode,&native,out);
 }
 static int e_dir_next(void *o, void *directory, const char **name) {
   dir_handle *h = directory;
@@ -514,6 +551,10 @@ static int e_dir_next(void *o, void *directory, const char **name) {
 static int e_dir_close(void *o, void *directory) {
   dir_handle *h = directory;
   cpm_ext4 *fs = o;
+  dir_handle **slot=&fs->directories;
+  while(*slot && *slot!=h) slot=&(*slot)->next;
+  if(!*slot) return CPM_INVALID;
+  *slot=h->next;
   int r = ext4_dir_close(&h->dir);
   --fs->handles;
   free(h);
@@ -664,10 +705,16 @@ static int e_readlink(void *o, const char *path, void *data, size_t *size) {
 static int e_symlink(void *o, const char *target, const char *path) {
   cpm_ext4 *fs = o;
   cpm_file_info info;
+  struct ext4_sblock *sb;
   char *p;
   int r;
   if (fs->read_only)
     return CPM_READ_ONLY;
+  r=status(ext4_get_sblock(fs->mount,&sb));
+  if(r) return r;
+  /* Slow symlink targets must fit, including NUL, in one ext4 block.
+   * Reject before creating a directory entry on non-journalled volumes. */
+  if(strlen(target)>=ext4_sb_get_block_size(sb)) return CPM_NAME_TOO_LONG;
   r = e_info(o, path, &info);
   if (!r)
     return CPM_EXISTS;
@@ -776,8 +823,10 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->seek = e_seek;
   p->size = e_size;
   p->file_status = e_file_status;
+  p->path_status = e_path_status;
   p->close = e_close;
   p->remove = e_remove;
+  p->remove_directory = e_rmdir;
   p->rename = e_rename;
   p->info = e_info;
   p->link_info = e_info;
@@ -788,6 +837,8 @@ int cpm_ext4_mount(cpm_platform *p, const cpm_block_device *device,
   p->directory_open = e_dir_open;
   p->directory_next = e_dir_next;
   p->directory_close = e_dir_close;
+  p->directory_rewind = e_dir_rewind;
+  p->directory_status = e_dir_status;
   p->truncate = e_truncate;
   p->flush = e_flush;
   p->disk_info = e_disk;

@@ -18,7 +18,7 @@ set --
 for source in src/runtime.c src/time.c src/clock.c src/bdos.c src/bdos_ext.c src/search.c \
  src/commands.c src/session.c src/sha256.c src/fs.c src/console.c src/text.c src/submit.c \
  src/transaction.c src/pip.c src/editor.c src/redirect.c src/shell.c src/utilities.c src/hex.c \
- src/fd.c src/vfs.c src/namespace.c src/rsx.c src/ext4.c kernel/task.c kernel/console_fb.c ports/context.c ports/x86_64/context.S ports/x86_64/io.S \
+ src/posix.c src/fd.c src/vfs.c src/namespace.c src/rsx.c src/ext4.c kernel/task.c kernel/console_fb.c ports/context.c ports/x86_64/context.S ports/x86_64/io.S \
  ports/newlib/syscalls.c boot/x86_64/kernel.c boot/x86_64/entry.S vendor/lwext4/src/*.c; do
     object="$output/kernel/$(printf '%s' "$source" | tr '/.' '__').o"
     "$compiler" -std=c99 -O2 -ffunction-sections -fdata-sections -fno-unwind-tables \

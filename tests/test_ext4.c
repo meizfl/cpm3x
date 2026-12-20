@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "fd_cases.h"
+#include "posix_cases.h"
 
 typedef struct { cpm_platform host; void *file; cpm_offset bytes; } image_device;
 static int image_seek(image_device *d,cpm_offset sector)
@@ -85,6 +86,28 @@ int main(int argc,char **argv)
     CHECK(cpm_vfs_enable(&c)==CPM_OK); o=cpm_filesystem(&c.platform);
     if(!read_only) {
         fd_cases(&c);
+        posix_cases(&c);
+        {
+            cpm_context other;void *directory;
+            CHECK(cpm_init(&other,&c.platform)==CPM_OK);
+            CHECK(cpm_mount(&other,"B","/")==CPM_OK);
+            CHECK(cpm_vfs_enable(&other)==CPM_OK);
+            CHECK(c.platform.make_directory(o,"A:/pinned-other")==CPM_OK);
+            CHECK(c.platform.directory_open(o,"A:/pinned-other",&directory)==CPM_OK);
+            CHECK(cpm_remove(&other,"B:/pinned-other")==CPM_BUSY);
+            CHECK(c.platform.directory_close(o,directory)==CPM_OK);
+            CHECK(cpm_remove(&other,"B:/pinned-other")==CPM_OK);
+            cpm_destroy(&other);
+        }
+        {
+            cpm_disk_info disk;cpm_file_info missing;char *target;
+            CHECK(c.platform.disk_info(o,"A:/",&disk)==CPM_OK);
+            target=malloc((size_t)disk.block_size+1);CHECK(target);
+            memset(target,'x',disk.block_size);target[disk.block_size]=0;
+            CHECK(cpm_vfs_symlink(&c,target,"A:/too-long-link")==CPM_NAME_TOO_LONG);
+            CHECK(c.platform.link_info(o,"A:/too-long-link",&missing)==CPM_NOT_FOUND);
+            free(target);
+        }
         CHECK(c.platform.make_directory(o,"/docs")==CPM_OK);
         s=cpm_open(&c,"docs/message.txt",CPM_READ|CPM_WRITE|CPM_CREATE,&file);
         if(s) fprintf(stderr,"open new message: %d %s\n",s,cpm_error_string(s));
@@ -130,6 +153,14 @@ int main(int argc,char **argv)
         flags=CPM_INFO_SYSTEM|CPM_INFO_ARCHIVE;
         CHECK(c.platform.attributes(o,"docs/message.txt",&flags,1)==CPM_OK);
     } else {
+        cpm_file_status st;cpm_posix_directory *directory;const char *entry;
+        CHECK(cpm_posix_initialize(&c)==CPM_OK);
+        CHECK(cpm_posix_stat(&c,"/etc/posix-proof",1,&st)==CPM_OK && st.size.lo==10);
+        CHECK(cpm_posix_directory_open(&c,"/etc",&directory)==CPM_OK);
+        while(cpm_posix_directory_next(directory,&entry)==CPM_OK) CHECK(entry && *entry);
+        CHECK(cpm_posix_directory_rewind(directory)==CPM_OK);
+        CHECK(cpm_posix_directory_close(directory)==CPM_OK);
+        cpm_posix_destroy(&c);
         CHECK(cpm_open(&c,"docs/message.txt",CPM_READ,&file)==CPM_OK);
         CHECK(c.platform.read(o,file,data,sizeof(data),&n)==CPM_OK && n==14);
         CHECK(!memcmp(data,"ext4 native C\n",14)); CHECK(c.platform.close(o,file)==CPM_OK);

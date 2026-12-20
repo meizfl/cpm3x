@@ -1586,6 +1586,59 @@ Finish:
 	return r;
 }
 
+/* CPM3X: remove one empty directory, never recurse into its contents. */
+int ext4_dir_rmdir(const char *path)
+{
+    struct ext4_mountpoint *mp = ext4_get_mount(path);
+    struct ext4_inode_ref parent, child;
+    ext4_file file;
+    uint32_t parent_inode = 0, name_off = 0, inode;
+    bool loaded_parent = false, loaded_child = false, goal, children;
+    int r, put;
+    if (!mp) return ENOENT;
+    if (mp->fs.read_only) return EROFS;
+    EXT4_MP_LOCK(mp);
+    r = ext4_generic_open2(&file, path, O_RDONLY, EXT4_DE_DIR, &parent_inode, &name_off);
+    if (r != EOK) { EXT4_MP_UNLOCK(mp); return r; }
+    inode = file.inode;
+    ext4_fclose(&file);
+    if (!parent_inode || inode == EXT4_INODE_ROOT_INDEX || inode == parent_inode) {
+        EXT4_MP_UNLOCK(mp); return EBUSY;
+    }
+    path += name_off;
+    int len = ext4_path_check(path, &goal);
+    if (ext4_is_dots((const uint8_t *)path, (uint32_t)len)) {
+        EXT4_MP_UNLOCK(mp); return EINVAL;
+    }
+    ext4_trans_start(mp);
+    r = ext4_fs_get_inode_ref(&mp->fs, parent_inode, &parent);
+    if (r != EOK) goto done;
+    loaded_parent = true;
+    r = ext4_fs_get_inode_ref(&mp->fs, inode, &child);
+    if (r != EOK) goto done;
+    loaded_child = true;
+    r = ext4_has_children(&children, &child);
+    if (r == EOK && children) r = ENOTEMPTY;
+    if (r != EOK) goto done;
+    r = ext4_unlink(mp, &parent, &child, path, (uint32_t)len);
+    if (r != EOK) goto done;
+    ext4_inode_set_links_cnt(child.inode, 0);
+    ext4_inode_set_del_time(child.inode, UINT32_MAX);
+    child.dirty = true;
+    r = ext4_trunc_inode(mp, inode, 0);
+    if (r == EOK) r = ext4_fs_free_inode(&child);
+done:
+    if (loaded_child) {
+        put = ext4_fs_put_inode_ref(&child);if (r == EOK) r = put;
+    }
+    if (loaded_parent) {
+        put = ext4_fs_put_inode_ref(&parent);if (r == EOK) r = put;
+    }
+    if (r == EOK) ext4_trans_stop(mp);else ext4_trans_abort(mp);
+    EXT4_MP_UNLOCK(mp);
+    return r;
+}
+
 int ext4_fopen(ext4_file *file, const char *path, const char *flags)
 {
 	struct ext4_mountpoint *mp = ext4_get_mount(path);
@@ -2143,43 +2196,54 @@ int ext4_file_refresh(ext4_file *file)
     return r;
 }
 
-/* CPM3X: query the open inode, independently of its directory entry. */
-int ext4_file_status(ext4_file *file, struct ext4_file_status *out)
+/* CPM3X: common metadata decoding for open and path-based inode queries. */
+static void ext4_status_fill(struct ext4_sblock *sb, struct ext4_inode *inode,
+                            struct ext4_file_status *out)
 {
-    struct ext4_inode_ref ref;
-    struct ext4_sblock *sb;
     uint32_t low[3], extra[3] = {0, 0, 0};
-    int r;
     unsigned i;
-    if (!file || !file->mp || !out) return EINVAL;
-    EXT4_MP_LOCK(file->mp);
-    sb = &file->mp->fs.sb;
-    r = ext4_fs_get_inode_ref(&file->mp->fs, file->inode, &ref);
-    if (r != EOK) goto done;
-    out->size = ext4_inode_get_size(sb, ref.inode);
-    out->blocks = ext4_inode_get_blocks_count(sb, ref.inode);
-    out->mode = ext4_inode_get_mode(sb, ref.inode);
-    out->links = ext4_inode_get_links_cnt(ref.inode);
-    out->uid = ext4_inode_get_uid(ref.inode);
-    out->gid = ext4_inode_get_gid(ref.inode);
+    out->size = ext4_inode_get_size(sb, inode);
+    out->blocks = ext4_inode_get_blocks_count(sb, inode);
+    out->mode = ext4_inode_get_mode(sb, inode);
+    out->links = ext4_inode_get_links_cnt(inode);
+    out->uid = ext4_inode_get_uid(inode);
+    out->gid = ext4_inode_get_gid(inode);
     out->block_size = ext4_sb_get_block_size(sb);
-    low[0] = to_le32(ref.inode->access_time);
-    low[1] = to_le32(ref.inode->modification_time);
-    low[2] = to_le32(ref.inode->change_inode_time);
-    if (ext4_get16(sb, inode_size) >= 160 &&
-        to_le16(ref.inode->extra_isize) >= 24) {
-        extra[0] = to_le32(ref.inode->atime_extra);
-        extra[1] = to_le32(ref.inode->mtime_extra);
-        extra[2] = to_le32(ref.inode->ctime_extra);
+    low[0] = to_le32(inode->access_time);
+    low[1] = to_le32(inode->modification_time);
+    low[2] = to_le32(inode->change_inode_time);
+    if (ext4_get16(sb, inode_size) >= 160 && to_le16(inode->extra_isize) >= 24) {
+        extra[0] = to_le32(inode->atime_extra);
+        extra[1] = to_le32(inode->mtime_extra);
+        extra[2] = to_le32(inode->ctime_extra);
     }
     for (i = 0; i < 3; ++i) {
         int64_t signed_low = low[i] <= INT32_MAX ? (int64_t)low[i]
                               : -1 - (int64_t)(UINT32_MAX - low[i]);
         out->times[i] = signed_low + (int64_t)(extra[i] & 3) * INT64_C(4294967296);
     }
-    r = ext4_fs_put_inode_ref(&ref);
-done:
+}
+int ext4_file_status(ext4_file *file, struct ext4_file_status *out)
+{
+    struct ext4_inode_ref ref;
+    int r;
+    if (!file || !file->mp || !out) return EINVAL;
+    EXT4_MP_LOCK(file->mp);
+    r = ext4_fs_get_inode_ref(&file->mp->fs, file->inode, &ref);
+    if (r == EOK) {
+        ext4_status_fill(&file->mp->fs.sb, ref.inode, out);
+        r = ext4_fs_put_inode_ref(&ref);
+    }
     EXT4_MP_UNLOCK(file->mp);
+    return r;
+}
+int ext4_path_status(const char *path, struct ext4_file_status *out, uint32_t *number)
+{
+    struct ext4_inode inode;
+    struct ext4_sblock *sb;
+    int r = ext4_raw_inode_fill(path, number, &inode);
+    if (!r) r = ext4_get_sblock(path, &sb);
+    if (!r) ext4_status_fill(sb, &inode, out);
     return r;
 }
 
