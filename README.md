@@ -174,8 +174,15 @@ The ext4 adapter updates timestamps through open inode references after native
 renames. It conservatively rejects removal of the final name of an open file
 until persistent orphan recovery is implemented; POSIX unlink remains unsupported.
 
-POSIX unlink/rename lifetime, pipes, process execution, ownership
-enforcement and thread-aware libc bindings remain unfinished. See
+Anonymous pipes provide backpressure, atomic writes through PIPE_BUF,
+O_NONBLOCK, EOF/EPIPE and descriptor sharing across process contexts. The
+cooperative scheduler parks I/O waiters and switches each thread's newlib reent
+state and filesystem context. Native probes check this through actual libc
+calls. Poll supports immediate and indefinite waits; finite timeouts and signal
+delivery remain unfinished.
+
+POSIX unlink/rename lifetime, process execution, ownership enforcement,
+remaining libc process state and terminal support remain unfinished. See
 [POSIX progress](docs/posix.md) for the exact contract and limitations. BusyBox
 has not yet been ported or executed.
 

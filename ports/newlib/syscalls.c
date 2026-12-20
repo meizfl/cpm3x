@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 /* Native newlib provider, with early console/heap and VFS descriptors.
@@ -8,9 +9,11 @@
 #include "cpm3x_fd.h"
 #include "cpm3x_newlib.h"
 #include "cpm3x_posix.h"
+#include "cpm3x_task.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <reent.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -39,6 +42,15 @@ static void set_error(int value) {
 }
 static int failure(int status) {
   switch (status) {
+  case CPM_AGAIN:
+    set_error(EAGAIN);
+    break;
+  case CPM_BROKEN_PIPE:
+    set_error(EPIPE);
+    break;
+  case CPM_INTERRUPTED:
+    set_error(EINTR);
+    break;
   case CPM_BAD_DESCRIPTOR:
     set_error(EBADF);
     break;
@@ -100,6 +112,52 @@ int cpm_newlib_bind(cpm_context *context) {
   int r = context ? cpm_posix_initialize(context) : CPM_OK;
   if (!r)
     files = context;
+  return r;
+}
+typedef struct {
+  cpm_scheduler *scheduler;
+  cpm_context *dispatcher_files;
+  struct _reent *dispatcher_reent;
+} newlib_scheduler;
+static int thread_libc_prepare(void *opaque, cpm_context *context, void **out) {
+  newlib_scheduler *binding = opaque;
+  struct _reent *state;
+  int r = cpm_posix_initialize(context);
+  if (!r) r = cpm_scheduler_bind_io(binding->scheduler, context);
+  if (r) return r;
+  state = malloc(sizeof(*state));
+  if (!state) return CPM_NOMEM;
+  _REENT_INIT_PTR(state);
+  *out = state;
+  return CPM_OK;
+}
+static void thread_libc_dispatch(void *opaque) {
+  newlib_scheduler *binding = opaque;
+  binding->dispatcher_files = files;
+  binding->dispatcher_reent = _impure_ptr;
+}
+static void thread_libc_activate(void *opaque, cpm_context *context, void *state) {
+  newlib_scheduler *binding = opaque;
+  files = context ? context : binding->dispatcher_files;
+  _impure_ptr = state ? state : binding->dispatcher_reent;
+  errno = _impure_ptr->_errno;
+}
+static void thread_libc_release(void *opaque, cpm_context *context, void *state) {
+  (void)opaque; (void)context;
+  _reclaim_reent(state);
+  free(state);
+}
+static void thread_libc_dispose(void *opaque) { free(opaque); }
+int cpm_newlib_attach_scheduler(cpm_scheduler *scheduler) {
+  newlib_scheduler *binding = malloc(sizeof(*binding));
+  cpm_task_runtime runtime;
+  int r;
+  if (!binding) return CPM_NOMEM;
+  *binding = (newlib_scheduler){scheduler, NULL, NULL};
+  runtime = (cpm_task_runtime){binding, thread_libc_prepare, thread_libc_dispatch,
+    thread_libc_activate, thread_libc_release, thread_libc_dispose};
+  r = cpm_scheduler_set_runtime(scheduler, &runtime);
+  if (r) free(binding);
   return r;
 }
 static cpm_offset position(uint64_t n) {
@@ -256,7 +314,7 @@ int _open(const char *path, int flags, ...) {
   if (!files)
     return failure(CPM_UNSUPPORTED);
   if (flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC | O_NOCTTY |
-                O_NOFOLLOW | O_DIRECTORY | O_APPEND))
+                O_NOFOLLOW | O_DIRECTORY | O_APPEND | O_NONBLOCK))
     return failure(CPM_UNSUPPORTED);
   switch (flags & O_ACCMODE) {
   case O_RDONLY:
@@ -291,8 +349,49 @@ int _open(const char *path, int flags, ...) {
     native |= CPM_FD_DIRECTORY;
   if (flags & O_APPEND)
     native |= CPM_FD_APPEND;
+  if (flags & O_NONBLOCK)
+    native |= CPM_FD_NONBLOCK;
   r = cpm_posix_open(files, path, native, (cpm_u32)mode, &fd);
   return r ? failure(r) : fd;
+}
+int pipe2(int ends[2], int flags) {
+  unsigned native = 0;
+  int r;
+  if (!ends) { set_error(EFAULT); return -1; }
+  if (flags & ~(O_NONBLOCK | O_CLOEXEC)) return failure(CPM_INVALID);
+  if (flags & O_NONBLOCK) native |= CPM_FD_NONBLOCK;
+  if (flags & O_CLOEXEC) native |= CPM_FD_CLOEXEC;
+  r = cpm_fd_pipe(files, 4096, native, ends);
+  return r ? failure(r) : 0;
+}
+int pipe(int ends[2]) { return pipe2(ends, 0); }
+int poll(struct pollfd *items, nfds_t count, int timeout) {
+  cpm_pollfd *native;
+  size_t i, ready;
+  int r;
+  if (count && !items) { set_error(EFAULT); return -1; }
+  if (count > SIZE_MAX / sizeof(*native) || count > INT_MAX) return failure(CPM_INVALID);
+  /* A finite timeout requires a board monotonic timer; do not silently
+   * return zero or substitute a wall clock for an unavailable timer. */
+  if (timeout > 0) return failure(CPM_UNSUPPORTED);
+  native = count ? malloc((size_t)count * sizeof(*native)) : NULL;
+  if (count && !native) return failure(CPM_NOMEM);
+  for (i = 0; i < (size_t)count; ++i) {
+    unsigned events = 0;
+    if (items[i].events & POLLIN) events |= CPM_POLL_IN;
+    if (items[i].events & POLLOUT) events |= CPM_POLL_OUT;
+    native[i] = (cpm_pollfd){items[i].fd, events, 0};
+  }
+  r = timeout < 0 ? cpm_fd_poll_wait(files, native, (size_t)count, &ready)
+                  : cpm_fd_poll(files, native, (size_t)count, &ready);
+  if (!r) for (i = 0; i < (size_t)count; ++i) {
+    unsigned events = native[i].returned;
+    items[i].revents = (short)(((events & CPM_POLL_IN) ? POLLIN : 0) |
+      ((events & CPM_POLL_OUT) ? POLLOUT : 0) | ((events & CPM_POLL_ERROR) ? POLLERR : 0) |
+      ((events & CPM_POLL_HUP) ? POLLHUP : 0) | ((events & CPM_POLL_INVALID) ? POLLNVAL : 0));
+  }
+  free(native);
+  return r ? failure(r) : (int)ready;
 }
 int dup(int fd) {
   int out, r;
@@ -333,7 +432,8 @@ int _fcntl(int fd, int command, ...) {
               ? O_RDWR
           : (flags & CPM_FD_WRITE) ? O_WRONLY
                                    : O_RDONLY;
-    return out | ((flags & CPM_FD_APPEND) ? O_APPEND : 0);
+    return out | ((flags & CPM_FD_APPEND) ? O_APPEND : 0) |
+                 ((flags & CPM_FD_NONBLOCK) ? O_NONBLOCK : 0);
   }
   if (command == F_GETFD) {
     r = cpm_fd_flags(files, fd, &flags, 0);
@@ -345,9 +445,10 @@ int _fcntl(int fd, int command, ...) {
   argument = va_arg(ap, int);
   va_end(ap);
   if (command == F_SETFL) {
-    if (argument & ~(O_ACCMODE | O_APPEND))
+    if (argument & ~(O_ACCMODE | O_APPEND | O_NONBLOCK))
       return failure(CPM_UNSUPPORTED);
-    flags = (argument & O_APPEND) ? CPM_FD_APPEND : 0U;
+    flags = ((argument & O_APPEND) ? CPM_FD_APPEND : 0U) |
+            ((argument & O_NONBLOCK) ? CPM_FD_NONBLOCK : 0U);
     r = cpm_fd_status_flags(files, fd, &flags, 1);
     return r ? failure(r) : 0;
   }

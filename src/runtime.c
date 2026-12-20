@@ -334,6 +334,9 @@ const char *cpm_error_string(int s)
     case CPM_IS_DIRECTORY:return "is a directory";
     case CPM_NOT_SEEKABLE:return "not seekable";
     case CPM_NAME_TOO_LONG:return "filename or link target too long";
+    case CPM_AGAIN:return "operation would block";
+    case CPM_BROKEN_PIPE:return "broken pipe";
+    case CPM_INTERRUPTED:return "interrupted operation";
     case CPM_NOT_EMPTY:return "directory not empty";
     case CPM_NOT_DIRECTORY:return "not a directory";
     case CPM_DEADLOCK:return "deadlock detected";

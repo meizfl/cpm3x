@@ -5,6 +5,7 @@
 #include "cpm3x_vfs.h"
 #include "cpm3x_posix.h"
 #include "cpm3x_task.h"
+#include "cpm3x_fd.h"
 static void clear(void *p, size_t n) {
   unsigned char *b = p;
   while (n--)
@@ -19,16 +20,18 @@ struct cpm_process {
 struct cpm_thread {
   struct cpm_thread *next, *joiner, *wait_next, *joining;
   cpm_process *process;
-  void *stack, *saved, *argument, *result;
+  void *stack, *saved, *argument, *result, *runtime_state;
   cpm_thread_entry entry;
   unsigned priority, effective;
   int state, wake_status;
   cpm_offset wake_time;
   cpm_mutex *waiting_mutex, *owned_mutexes;
+  const void *io_key;
 };
 struct cpm_scheduler {
   cpm_context *allocator;
   cpm_task_arch arch;
+  cpm_task_runtime runtime;
   cpm_process *processes;
   cpm_thread *threads, *current, *last;
   cpm_offset ticks;
@@ -105,6 +108,16 @@ int cpm_scheduler_create(cpm_context *allocator, const cpm_task_arch *arch,
   *out = s;
   return CPM_OK;
 }
+int cpm_scheduler_set_runtime(cpm_scheduler *s, const cpm_task_runtime *runtime) {
+  cpm_task_runtime empty = {0};
+  if (!s) return CPM_INVALID;
+  if (s->running || s->threads) return CPM_BUSY;
+  if (!runtime) runtime = &empty;
+  if (!!runtime->prepare != !!runtime->release) return CPM_INVALID;
+  if (s->runtime.dispose) s->runtime.dispose(s->runtime.opaque);
+  s->runtime = *runtime;
+  return CPM_OK;
+}
 int cpm_process_create(cpm_scheduler *s, cpm_context *parent, cpm_u32 uid,
                        cpm_u32 gid, cpm_process **out) {
   cpm_process *p;
@@ -157,6 +170,45 @@ static int suspend(cpm_scheduler *s) {
   if (!s->running || !t)
     return CPM_INVALID;
   s->arch.switch_context(&t->saved, s->dispatcher);
+  return CPM_OK;
+}
+static int io_wait(void *opaque, const void *key) {
+  cpm_scheduler *s = opaque;
+  cpm_thread *t = s->current;
+  int r;
+  if (!s->running || !t) return CPM_UNSUPPORTED;
+  t->io_key = key;
+  t->wake_status = CPM_OK;
+  t->state = CPM_THREAD_WAIT_IO;
+  r = suspend(s);
+  t->io_key = NULL;
+  return r ? r : t->wake_status;
+}
+static void io_wake(void *opaque, const void *key) {
+  cpm_scheduler *s = opaque;
+  cpm_thread *t;
+  for (t = s->threads; t; t = t->next)
+    if (t->state == CPM_THREAD_WAIT_IO && t->io_key == key) {
+      t->wake_status = CPM_OK;
+      t->state = CPM_THREAD_READY;
+    }
+}
+int cpm_scheduler_bind_io(cpm_scheduler *s, cpm_context *context) {
+  cpm_fd_runtime runtime = {s, io_wait, io_wake, NULL};
+  int r;
+  if (!s) return CPM_INVALID;
+  r = cpm_fd_initialize(context);
+  return r ? r : cpm_fd_set_runtime(context, &runtime);
+}
+int cpm_thread_interrupt_io(cpm_scheduler *s, cpm_thread *target) {
+  cpm_thread *t;
+  if (!s || !target) return CPM_INVALID;
+  for (t = s->threads; t && t != target; t = t->next) { }
+  if (!t) return CPM_NOT_FOUND;
+  if (t->state == CPM_THREAD_WAIT_IO) {
+    t->wake_status = CPM_INTERRUPTED;
+    t->state = CPM_THREAD_READY;
+  }
   return CPM_OK;
 }
 static void recalculate(cpm_thread *t) {
@@ -257,6 +309,14 @@ int cpm_thread_create(cpm_process *p, cpm_thread_entry entry, void *argument,
     release(s, t);
     return r;
   }
+  if (s->runtime.prepare) {
+    r = s->runtime.prepare(s->runtime.opaque, &p->context, &t->runtime_state);
+    if (r) {
+      if (s->arch.release_context) s->arch.release_context(t->saved);
+      release(s, t->stack); release(s, t);
+      return r;
+    }
+  }
   tail = &s->threads;
   while (*tail)
     tail = &(*tail)->next;
@@ -272,6 +332,7 @@ int cpm_scheduler_run(cpm_scheduler *s) {
   if (!s || s->running)
     return CPM_BUSY;
   s->running = 1;
+  if (s->runtime.dispatch) s->runtime.dispatch(s->runtime.opaque);
   for (;;) {
     alive = 0;
     best = NULL;
@@ -294,7 +355,10 @@ int cpm_scheduler_run(cpm_scheduler *s) {
     s->current = best;
     s->last = best;
     best->state = CPM_THREAD_RUNNING;
+    if (s->runtime.activate)
+      s->runtime.activate(s->runtime.opaque, &best->process->context, best->runtime_state);
     s->arch.switch_context(&s->dispatcher, best->saved);
+    if (s->runtime.activate) s->runtime.activate(s->runtime.opaque, NULL, NULL);
     s->current = NULL;
   }
 }
@@ -376,6 +440,8 @@ int cpm_thread_join(cpm_scheduler *s, cpm_thread *target, void **result) {
     s->last = NULL;
   if (s->arch.release_context)
     s->arch.release_context(target->saved);
+  if (s->runtime.release)
+    s->runtime.release(s->runtime.opaque, &target->process->context, target->runtime_state);
   release(s, target->stack);
   release(s, target);
   return CPM_OK;
@@ -514,6 +580,7 @@ int cpm_scheduler_destroy(cpm_scheduler *s) {
   }
   if (s->arch.release_context)
     s->arch.release_context(s->dispatcher);
+  if (s->runtime.dispose) s->runtime.dispose(s->runtime.opaque);
   release(s, s);
   return CPM_OK;
 }

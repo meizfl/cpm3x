@@ -63,11 +63,16 @@ offset, with 64-bit Unix seconds.
 Before binding, the provider retains early boot console output and heap access.
 Unbind before destroying a context; the binding does not own it.
 
-The binding is currently global and supports one libc context. It is not yet
-switched with scheduler processes and does not provide per-thread libc reent
-state. New scheduler processes start without inherited descriptor tables;
-this is not fork. Cooperative calls are serialized; preemptive/SMP locking
-will be needed before those modes are enabled.
+The dispatcher uses cpm_newlib_bind(). A scheduler can install
+cpm_newlib_attach_scheduler() before thread creation: each thread receives its
+own newlib reent state, and each dispatch switches that state together with
+the process filesystem context. Returning to the dispatcher restores its
+binding and errno; joining a thread reclaims its reent allocations. Native
+probes check distinct errno, strtok state and cwd across processes. This does
+not yet make all libc facilities process-local: environment, standard FILE
+objects, signal handlers and libc locking need further integration. Cooperative
+calls are serialized; preemptive/SMP locking remains unsupported. New scheduler
+processes do not inherit regular descriptors; this is not fork.
 
 ## POSIX pathname view
 
@@ -117,14 +122,57 @@ native rename followed by creation at the old name cannot redirect metadata
 updates to the replacement file. This is tested with year-2100 timestamps,
 independent e2fsck checks, and BIOS/UEFI boots on the native kernel.
 
+## Anonymous pipes and readiness
+
+Anonymous pipes use the kernel descriptor table and a dynamically allocated
+ring buffer. cpm_fd_pipe() accepts a capacity; target-newlib pipe()/pipe2() use
+4096 bytes. This buffer controls backpressure, not the amount of data that can
+pass through a pipe. PIPE_BUF is 512 bytes, the atomic-write guarantee. Writes
+at or below that size wait for the entire record to fit; nonblocking writes
+return EAGAIN without inserting a partial record. Larger writes can span
+multiple waits and nonblocking writes can return a partial transfer.
+
+Read on an empty pipe waits while writers exist, drains remaining bytes after
+the final writer closes, then returns EOF. Write with no readers returns EPIPE.
+Dup aliases share status flags, including O_NONBLOCK, and keep their endpoint
+alive until the last reference closes. fstat reports a FIFO and stable shared
+inode identity; seeking fails with ESPIPE. An in-flight operation retains its
+open description across another thread closing the descriptor.
+
+cpm_scheduler_bind_io() parks blocked callers in WAIT_IO and wakes them when
+pipe state changes. cpm_thread_interrupt_io() returns EINTR to a waiting call;
+it is an interruption primitive, not a complete signal implementation. The
+scheduler must outlive its pipe hooks. cpm_fd_send_pipe() explicitly transfers
+an endpoint to another context without tying its lifetime to the source VFS;
+this is not general descriptor inheritance or fork. Pipe objects retain their
+allocator and can survive destruction of the source context.
+
+Target-newlib poll() supports readiness snapshots (timeout zero) and indefinite
+interruptible waits (negative timeout), including POLLIN/POLLOUT, HUP, ERR and
+invalid descriptors. Finite timeouts still return ENOSYS until monotonic board
+timers are integrated. Console readiness snapshots use the board callback;
+asynchronous console wakeups are not implemented. Signal delivery, including
+the default SIGPIPE action, is still unfinished: the current scheduler adapter
+returns EPIPE without delivering a signal. Outside an attached scheduler a
+blocking call that needs to wait returns ENOSYS; it never silently behaves as
+nonblocking I/O. Uncontended operations and EOF work without a scheduler.
+
+Tests cover ring wrap, partial transfers, atomic small writes, endpoint close,
+allocation rollback, cross-context lifetime, blocking backpressure, poll wakeups
+and interrupted waits. Native BIOS/UEFI probes exercise actual newlib pipe2,
+poll, read/write, fstat and fcntl, then pass 2000 bytes through a 512-byte pipe
+between separate process contexts using native kernel stack switches.
+
 ## Remaining work
 
-Nonblocking I/O and other unsupported open flags still fail explicitly.
+O_NONBLOCK is stored on the shared open description. It controls anonymous
+pipes and console reads; it has no effect on regular-file transfers. Other
+unsupported open flags still fail explicitly.
 Newlib's generic link/unlink rename fallback is overridden: until replacing
 rename is implemented, it fails with ENOSYS without creating a second name.
 POSIX unlink lifetime, replacing rename, directory-relative *at calls, fchdir,
-readdir_r/scandir, pipes, poll/select, signals, fork/spawn/exec, descriptor
-inheritance and thread-aware libc state remain unfinished. In particular,
+readdir_r/scandir, finite poll timeouts, select, signals, fork/spawn/exec, general
+descriptor inheritance and remaining libc process state remain unfinished. In particular,
 ext4 removal while an inode is open does not yet provide POSIX unlink lifetime;
 do not infer it from hosted behavior. The native CP/M removal API is not
 advertised as POSIX unlink. POSIX UID/GID search/access checks and ownership

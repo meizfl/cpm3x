@@ -382,7 +382,7 @@ int cpm_posix_open(cpm_context *c, const char *path, unsigned flags,
   cpm_posix_node node;
   unsigned walk = 0;
   int r;
-  if (!out || (flags & ~511U) || !(flags & (CPM_FD_READ | CPM_FD_WRITE)))
+  if (!out || (flags & ~1023U) || !(flags & (CPM_FD_READ | CPM_FD_WRITE)))
     return CPM_INVALID;
   if (flags & CPM_FD_CREATE)
     walk |= CPM_POSIX_MISSING;
@@ -412,7 +412,7 @@ int cpm_posix_open(cpm_context *c, const char *path, unsigned flags,
   else if (!node.native)
     r = CPM_READ_ONLY;
   else
-    r = cpm_fd_open(c, node.native, flags & (63U | CPM_FD_APPEND), mode, out);
+    r = cpm_fd_open(c, node.native, flags & (63U | CPM_FD_APPEND | CPM_FD_NONBLOCK), mode, out);
   cpm_posix_node_free(c, &node);
   return r;
 }

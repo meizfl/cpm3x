@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix="cpm3x-boot-") as temporary:
         log = iso.parent / f"boot-{mode}.log"
         log.write_bytes(transcript)
         for expected in (b"CPM3X own kernel x86_64", mode.upper().encode(), b"CPM3X LIBC PASS",
-                         b"CPM3X TASKS PASS", b"CPM3X VFS LIBC PASS", b"CPM3X POSIX NAMESPACE PASS", b"CPM3X POSIX APPEND PASS", b"CPM3X OPEN INODE PASS", b"2100-03-01",
+                         b"CPM3X TASKS PASS", b"CPM3X VFS LIBC PASS", b"CPM3X POSIX NAMESPACE PASS", b"CPM3X POSIX APPEND PASS", b"CPM3X OPEN INODE PASS", b"CPM3X POSIX PIPES PASS", b"2100-03-01",
                          (b"2100" if mode=="bios" else b"2040")+b"-03-01", b"A:/\r\n", b"CPM3X HALTED"):
             assert expected in transcript, (mode, expected, process.returncode, bytes(transcript[-8000:]))
         assert transcript.count(b"This kernel does not use Linux.") >= 2, bytes(transcript[-8000:])

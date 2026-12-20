@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 /* Native PC board adapter. Kernel/BDOS/VFS policy is shared C99. */
@@ -8,7 +9,9 @@
 #include "cpm3x_task.h"
 #include "cpm3x_vfs.h"
 #include "cpm3x_newlib.h"
+#include "cpm3x_posix.h"
 #include <fcntl.h>
+#include <poll.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -424,7 +427,11 @@ static int file_test(cpm_context *context) {
   errno = 0;
   if (read(-1, text, 1) != -1 || errno != EBADF) r = CPM_CORRUPT;
   errno = 0;
-  if (!r && (open(path, O_WRONLY | O_NONBLOCK) != -1 || errno != ENOSYS)) r = CPM_CORRUPT;
+  if (!r) {
+    int nonblocking = open(path, O_WRONLY | O_NONBLOCK);
+    if (nonblocking < 0 || !(fcntl(nonblocking, F_GETFL) & O_NONBLOCK)) r = CPM_CORRUPT;
+    if (nonblocking >= 0 && close(nonblocking)) r = CPM_IO;
+  }
   if (write(fd, "abcdef", 6) != 6 || lseek(fd, 0, SEEK_SET) != 0)
     r = CPM_IO;
   if (!r) {
@@ -521,6 +528,89 @@ static int inode_lifetime_test(cpm_context *context) {
   }
   if (!r) r = cpm_remove(context, old);
   if (!r) r = cpm_remove(context, moved);
+  return r;
+}
+static int pipe_read_fd, pipe_write_fd;
+static void *pipe_writer(void *argument) {
+  char text[2000], tokens[] = "writer:state", cwd[16];
+  int result = 0;
+  (void)argument;
+  for (size_t i = 0; i < sizeof(text); ++i) text[i] = (char)('a' + i % 23);
+  if (!getcwd(cwd, sizeof(cwd)) || strcmp(cwd, "/var") ||
+      !strtok(tokens, ":")) result = CPM_CORRUPT;
+  if (read(-1, text, 1) != -1 || errno != EBADF) result = CPM_CORRUPT;
+  if (cpm_thread_yield(scheduler) || errno != EBADF) result = CPM_CORRUPT;
+  { char *next = strtok(NULL, ":"); if (!next || strcmp(next, "state")) result = CPM_CORRUPT; }
+  if (!result && write(pipe_write_fd, text, sizeof(text)) != (ssize_t)sizeof(text)) result = CPM_IO;
+  if (close(pipe_write_fd)) result = CPM_IO;
+  return (void *)(uintptr_t)result;
+}
+static void *pipe_reader(void *argument) {
+  char text[71], tokens[] = "reader:cursor", cwd[16];
+  struct pollfd item = {pipe_read_fd, POLLIN, 0};
+  size_t total = 0;
+  int result = 0;
+  (void)argument;
+  if (!getcwd(cwd, sizeof(cwd)) || strcmp(cwd, "/usr") || !strtok(tokens, ":")) result = CPM_CORRUPT;
+  if (open("/absent-bb-probe", O_RDONLY) != -1 || errno != ENOENT) result = CPM_CORRUPT;
+  if (cpm_thread_yield(scheduler) || errno != ENOENT) result = CPM_CORRUPT;
+  { char *next = strtok(NULL, ":"); if (!next || strcmp(next, "cursor")) result = CPM_CORRUPT; }
+  if (!result && (poll(&item, 1, -1) != 1 || !(item.revents & POLLIN))) result = CPM_IO;
+  while (!result) {
+    ssize_t count = read(pipe_read_fd, text, sizeof(text));
+    if (count < 0) { result = CPM_IO; break; }
+    if (!count) break;
+    for (size_t i = 0; i < (size_t)count; ++i)
+      if (text[i] != (char)('a' + (total + i) % 23)) result = CPM_CORRUPT;
+    total += (size_t)count;
+  }
+  if (!result && total != 2000) result = CPM_CORRUPT;
+  if (close(pipe_read_fd)) result = CPM_IO;
+  return (void *)(uintptr_t)result;
+}
+static int pipe_test(cpm_context *context) {
+  cpm_process *reader, *writer;
+  cpm_context *rc, *wc;
+  cpm_thread *a, *b;
+  void *result;
+  int ends[2], nonblocking[2], r;
+  struct pollfd item;
+  char byte;
+  struct stat st;
+  if (pipe2(nonblocking, O_NONBLOCK | O_CLOEXEC)) return CPM_IO;
+  item = (struct pollfd){nonblocking[0], POLLIN, 0};
+  r = CPM_OK;
+  if (poll(&item, 1, 0) != 0 || read(nonblocking[0], &byte, 1) != -1 || errno != EAGAIN ||
+      fstat(nonblocking[0], &st) || !S_ISFIFO(st.st_mode) ||
+      !(fcntl(nonblocking[1], F_GETFD) & FD_CLOEXEC)) r = CPM_CORRUPT;
+  if (close(nonblocking[1])) r = CPM_IO;
+  if (!r && (poll(&item, 1, 0) != 1 || !(item.revents & POLLHUP) ||
+             read(nonblocking[0], &byte, 1) != 0)) r = CPM_CORRUPT;
+  if (close(nonblocking[0])) r = CPM_IO;
+  if (r) return r;
+  r = cpm_scheduler_create(context, cpm_task_arch_native(), &scheduler);
+  if (!r) r = cpm_newlib_attach_scheduler(scheduler);
+  if (!r) r = cpm_process_create(scheduler, context, 0, 0, &reader);
+  if (!r) r = cpm_process_create(scheduler, context, 0, 0, &writer);
+  if (r) return r;
+  rc = cpm_process_context(reader); wc = cpm_process_context(writer);
+  r = cpm_posix_chdir(rc, "/usr");
+  if (!r) r = cpm_posix_chdir(wc, "/var");
+  if (!r) r = cpm_scheduler_bind_io(scheduler, rc);
+  if (!r) r = cpm_scheduler_bind_io(scheduler, wc);
+  if (!r) r = cpm_fd_pipe(rc, CPM_PIPE_BUF, 0, ends);
+  if (r) return r;
+  pipe_read_fd = ends[0];
+  r = cpm_fd_send_pipe(rc, ends[1], wc, 0, 0, &pipe_write_fd);
+  if (!r) r = cpm_fd_close(rc, ends[1]);
+  if (!r) r = cpm_thread_create(reader, pipe_reader, NULL, 65536, 5, &a);
+  if (!r) r = cpm_thread_create(writer, pipe_writer, NULL, 65536, 5, &b);
+  if (!r) r = cpm_scheduler_run(scheduler);
+  if (!r) r = cpm_thread_join(scheduler, a, &result);
+  if (!r && result) r = (int)(uintptr_t)result;
+  if (!r) r = cpm_thread_join(scheduler, b, &result);
+  if (!r && result) r = (int)(uintptr_t)result;
+  if (!r) r = cpm_scheduler_destroy(scheduler);
   return r;
 }
 static int namespace_error(const char *operation) {
@@ -683,6 +773,10 @@ void cpm_kernel_start(uint32_t magic, uint32_t information) {
     r = inode_lifetime_test(&context);
   if (!r)
     puts("CPM3X OPEN INODE PASS: rename, replacement timestamps and live inode guard");
+  if (!r)
+    r = pipe_test(&context);
+  if (!r)
+    puts("CPM3X POSIX PIPES PASS: process endpoints, blocking poll and thread libc state");
   if (!r)
     r = namespace_test(&context);
   if (!r)

@@ -1,6 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "cpm3x_fd.h"
 #include "cpm3x_posix.h"
+typedef struct {
+  unsigned char *data;
+  size_t capacity, head, used, readers, writers;
+  cpm_offset inode;
+  cpm_fd_runtime runtime;
+  void *allocator;
+  void (*release)(void *, void *);
+} pipe_state;
+static cpm_offset next_pipe;
+static const char fd_events;
+static void pipe_notify(pipe_state *p) {
+  if (p->runtime.wake) {
+    p->runtime.wake(p->runtime.opaque, p);
+    p->runtime.wake(p->runtime.opaque, &fd_events);
+  }
+}
 typedef struct description {
   void *file;
   size_t references;
@@ -16,6 +32,7 @@ typedef struct descriptor {
 struct cpm_fd_table {
   descriptor *entries;
   cpm_u32 mask;
+  cpm_fd_runtime runtime;
 };
 static void *allocate(cpm_context *c, size_t bytes) {
   return c->platform.allocate(c->platform.opaque, bytes);
@@ -54,6 +71,17 @@ static void insert(cpm_context *c, descriptor *d) {
 static int release(cpm_context *c, description *o) {
   int r = CPM_OK;
   if (!--o->references) {
+    if (o->type == CPM_FD_PIPE) {
+      pipe_state *p = o->file;
+      if (o->access & CPM_FD_READ) --p->readers; else --p->writers;
+      pipe_notify(p);
+      p->release(p->allocator, o);
+      if (!p->readers && !p->writers) {
+        p->release(p->allocator, p->data);
+        p->release(p->allocator, p);
+      }
+      return CPM_OK;
+    }
     if (o->type == CPM_FD_DIRECTORY_TYPE)
       r = cpm_posix_directory_close(o->file);
     else if (o->type == CPM_FD_REGULAR)
@@ -73,6 +101,7 @@ int cpm_fd_initialize(cpm_context *c) {
     return CPM_NOMEM;
   c->fds->entries = NULL;
   c->fds->mask = 0022;
+  c->fds->runtime = (cpm_fd_runtime){0};
   for (i = 0; i < 3; ++i) {
     descriptor *d = allocate(c, sizeof(*d));
     description *o = allocate(c, sizeof(*o));
@@ -111,7 +140,7 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
   if (!c || !c->fds || !c->vfs || !path || !*path || !out ||
       (creation_mode & ~UINT32_C(0777)) ||
       !(flags & (CPM_FD_READ | CPM_FD_WRITE)) ||
-      (flags & ~(63U | CPM_FD_APPEND)) ||
+      (flags & ~(63U | CPM_FD_APPEND | CPM_FD_NONBLOCK)) ||
       ((flags & CPM_FD_TRUNCATE) && !(flags & CPM_FD_WRITE)) ||
       ((flags & CPM_FD_EXCLUSIVE) && !(flags & CPM_FD_CREATE)))
     return CPM_INVALID;
@@ -131,7 +160,7 @@ int cpm_fd_open(cpm_context *c, const char *path, unsigned flags,
   *o = (description){NULL,
                      1,
                      {0, 0},
-                     flags & (CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND),
+                     flags & (CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND | CPM_FD_NONBLOCK),
                      CPM_FD_REGULAR};
   if (flags & CPM_FD_READ)
     mode |= CPM_READ;
@@ -201,7 +230,7 @@ int cpm_fd_adopt_directory(cpm_context *c, cpm_posix_directory *stream,
   *o = (description){stream,
                      1,
                      {0, 0},
-                     CPM_FD_READ | (flags & CPM_FD_APPEND),
+                     CPM_FD_READ | (flags & (CPM_FD_APPEND | CPM_FD_NONBLOCK)),
                      CPM_FD_DIRECTORY_TYPE};
   *d = (descriptor){NULL, o, number, flags & CPM_FD_CLOEXEC};
   insert(c, d);
@@ -300,19 +329,17 @@ int cpm_fd_status_flags(cpm_context *c, int fd, unsigned *flags, int set) {
     *flags = o->access;
     return CPM_OK;
   }
-  if (*flags & ~(unsigned)(CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND))
+  if (*flags & ~(unsigned)(CPM_FD_READ | CPM_FD_WRITE | CPM_FD_APPEND | CPM_FD_NONBLOCK))
     return CPM_INVALID;
-  if ((*flags & CPM_FD_APPEND) == (o->access & CPM_FD_APPEND))
-    return CPM_OK;
   native = (*flags & CPM_FD_APPEND) ? CPM_APPEND : 0U;
-  if (o->type == CPM_FD_REGULAR)
+  if (o->type == CPM_FD_REGULAR && ((*flags ^ o->access) & CPM_FD_APPEND))
     r = c->platform.file_flags
             ? c->platform.file_flags(cpm_filesystem(&c->platform), o->file,
                                      &native, 1)
             : CPM_UNSUPPORTED;
   if (!r)
-    o->access =
-        (o->access & ~(unsigned)CPM_FD_APPEND) | (*flags & CPM_FD_APPEND);
+    o->access = (o->access & ~(unsigned)(CPM_FD_APPEND | CPM_FD_NONBLOCK)) |
+                (*flags & (CPM_FD_APPEND | CPM_FD_NONBLOCK));
   return r;
 }
 int cpm_fd_flags(cpm_context *c, int fd, unsigned *flags, int set) {
@@ -341,6 +368,170 @@ int cpm_fd_close_exec(cpm_context *c) {
     }
   }
   return r;
+}
+static int same_runtime(const cpm_fd_runtime *a, const cpm_fd_runtime *b) {
+  return a->opaque == b->opaque && a->wait == b->wait &&
+         a->wake == b->wake && a->broken_pipe == b->broken_pipe;
+}
+int cpm_fd_set_runtime(cpm_context *c, const cpm_fd_runtime *runtime) {
+  cpm_fd_runtime empty = {0};
+  descriptor *d;
+  if (!c || !c->fds) return CPM_INVALID;
+  if (!runtime) runtime = &empty;
+  if (!!runtime->wait != !!runtime->wake) return CPM_INVALID;
+  if (!same_runtime(&c->fds->runtime, runtime))
+    for (d = c->fds->entries; d; d = d->next)
+      if (d->open->type == CPM_FD_PIPE) return CPM_BUSY;
+  c->fds->runtime = *runtime;
+  return CPM_OK;
+}
+int cpm_fd_pipe(cpm_context *c, size_t capacity, unsigned flags, int ends[2]) {
+  descriptor *r = NULL, *w = NULL;
+  description *rd = NULL, *wd = NULL;
+  pipe_state *p = NULL;
+  int number, second, result;
+  if (!c || !c->fds || !ends || capacity < CPM_PIPE_BUF ||
+      flags & ~(unsigned)(CPM_FD_NONBLOCK | CPM_FD_CLOEXEC)) return CPM_INVALID;
+  result = unused(c, 0, &number);
+  if (result) return result;
+  if (number == INT_MAX) return CPM_RANGE;
+  result = unused(c, number + 1, &second);
+  if (result) return result;
+  /* Reserve all state before publishing either endpoint. */
+  r = allocate(c, sizeof(*r)); w = allocate(c, sizeof(*w));
+  rd = allocate(c, sizeof(*rd)); wd = allocate(c, sizeof(*wd));
+  p = allocate(c, sizeof(*p));
+  if (p) *p = (pipe_state){0};
+  if (!r || !w || !rd || !wd || !p) goto no_memory;
+  p->data = allocate(c, capacity);
+  if (!p->data) goto no_memory;
+  if (next_pipe.hi == UINT32_MAX && next_pipe.lo == UINT32_MAX) {
+    result = CPM_RANGE;
+    goto fail;
+  }
+  (void)cpm_offset_add(&next_pipe, 1);
+  p->inode = next_pipe;
+  p->capacity = capacity; p->readers = p->writers = 1;
+  p->runtime = c->fds->runtime;
+  p->allocator = c->platform.opaque; p->release = c->platform.release;
+  *rd = (description){p, 1, {0, 0}, CPM_FD_READ | (flags & CPM_FD_NONBLOCK), CPM_FD_PIPE};
+  *wd = (description){p, 1, {0, 0}, CPM_FD_WRITE | (flags & CPM_FD_NONBLOCK), CPM_FD_PIPE};
+  *r = (descriptor){NULL, rd, number, flags & CPM_FD_CLOEXEC};
+  *w = (descriptor){NULL, wd, second, flags & CPM_FD_CLOEXEC};
+  insert(c, r); insert(c, w);
+  ends[0] = number; ends[1] = second;
+  return CPM_OK;
+no_memory:
+  result = CPM_NOMEM;
+fail:
+  if (p) cpm_free(c, p->data);
+  cpm_free(c, p); cpm_free(c, rd); cpm_free(c, wd);
+  cpm_free(c, r); cpm_free(c, w);
+  return result;
+}
+int cpm_fd_send_pipe(cpm_context *source, int fd, cpm_context *destination,
+                     int minimum, int cloexec, int *out) {
+  descriptor *old = find(source, fd), *d;
+  pipe_state *p;
+  int number, r;
+  if (!old) return CPM_BAD_DESCRIPTOR;
+  if (!destination || !destination->fds || !out) return CPM_INVALID;
+  if (old->open->type != CPM_FD_PIPE) return CPM_UNSUPPORTED;
+  p = old->open->file;
+  if (!same_runtime(&p->runtime, &destination->fds->runtime)) return CPM_INVALID;
+  if (old->open->references == SIZE_MAX) return CPM_RANGE;
+  r = unused(destination, minimum, &number);
+  if (r) return r;
+  d = allocate(destination, sizeof(*d));
+  if (!d) return CPM_NOMEM;
+  *d = (descriptor){NULL, old->open, number, cloexec ? CPM_FD_CLOEXEC : 0U};
+  ++old->open->references;
+  insert(destination, d); *out = number;
+  return CPM_OK;
+}
+static int pipe_transfer(description *o, void *data, size_t size,
+                          size_t *done, int writing) {
+  pipe_state *p = o->file;
+  unsigned char *bytes = data;
+  int r;
+  for (;;) {
+    size_t available, count, index, i;
+    if (writing && !p->readers) {
+      if (p->runtime.broken_pipe) p->runtime.broken_pipe(p->runtime.opaque);
+      return CPM_BROKEN_PIPE;
+    }
+    available = writing ? p->capacity - p->used : p->used;
+    if (available && (!writing || size > CPM_PIPE_BUF || available >= size)) {
+      count = size - *done;
+      if (count > available) count = available;
+      index = p->head;
+      if (writing) {
+        if (p->used >= p->capacity - index) index = p->used - (p->capacity - index);
+        else index += p->used;
+      }
+      for (i = 0; i < count; ++i) {
+        if (writing) p->data[index] = bytes[*done + i];
+        else bytes[*done + i] = p->data[index];
+        if (++index == p->capacity) index = 0;
+      }
+      if (writing) p->used += count;
+      else { p->used -= count; p->head = index; }
+      *done += count;
+      pipe_notify(p);
+      if (!writing || *done == size || (o->access & CPM_FD_NONBLOCK)) return CPM_OK;
+      continue;
+    }
+    if (!writing && !p->writers) return CPM_OK;
+    if (o->access & CPM_FD_NONBLOCK) return CPM_AGAIN;
+    if (!p->runtime.wait) return CPM_UNSUPPORTED;
+    r = p->runtime.wait(p->runtime.opaque, p);
+    if (r) return r;
+  }
+}
+int cpm_fd_poll(cpm_context *c, cpm_pollfd *items, size_t count, size_t *ready) {
+  size_t i;
+  if (!c || !c->fds || (!items && count) || !ready) return CPM_INVALID;
+  *ready = 0;
+  for (i = 0; i < count; ++i) {
+    descriptor *d;
+    unsigned events = 0;
+    items[i].returned = 0;
+    if (items[i].fd < 0) continue;
+    d = find(c, items[i].fd);
+    if (!d) events = CPM_POLL_INVALID;
+    else if (d->open->type == CPM_FD_PIPE) {
+      pipe_state *p = d->open->file;
+      if (d->open->access & CPM_FD_READ) {
+        if (p->used) events |= CPM_POLL_IN;
+        if (!p->writers) events |= CPM_POLL_HUP;
+      } else {
+        if (!p->readers) events |= CPM_POLL_ERROR;
+        if (p->used < p->capacity) events |= CPM_POLL_OUT;
+      }
+    } else if (d->open->type == CPM_FD_CHARACTER) {
+      int available = 0, r;
+      if ((items[i].events & CPM_POLL_IN) && (d->open->access & CPM_FD_READ)) {
+        if (!c->platform.console_ready) return CPM_UNSUPPORTED;
+        r = c->platform.console_ready(c->platform.opaque, &available);
+        if (r) return r;
+        if (available) events |= CPM_POLL_IN;
+      }
+      if (d->open->access & CPM_FD_WRITE) events |= CPM_POLL_OUT;
+    } else events = CPM_POLL_IN | CPM_POLL_OUT;
+    items[i].returned = events & (items[i].events | CPM_POLL_ERROR | CPM_POLL_HUP | CPM_POLL_INVALID);
+    if (items[i].returned) ++*ready;
+  }
+  return CPM_OK;
+}
+int cpm_fd_poll_wait(cpm_context *c, cpm_pollfd *items, size_t count, size_t *ready) {
+  int r;
+  for (;;) {
+    r = cpm_fd_poll(c, items, count, ready);
+    if (r || *ready) return r;
+    if (!c->fds->runtime.wait) return CPM_UNSUPPORTED;
+    r = c->fds->runtime.wait(c->fds->runtime.opaque, &fd_events);
+    if (r) return r;
+  }
 }
 static int displacement(cpm_offset base, cpm_offset amount, int negative,
                         cpm_offset *out) {
@@ -378,6 +569,13 @@ static int transfer(cpm_context *c, int fd, void *data, size_t size,
   if (!size)
     return CPM_OK;
   o = d->open;
+  if (o->type == CPM_FD_PIPE) {
+    if (o->references == SIZE_MAX) return CPM_RANGE;
+    ++o->references; /* keep an in-flight call alive across other-thread close */
+    r = pipe_transfer(o, data, size, done, writing);
+    (void)release(c, o);
+    return r;
+  }
   if (o->type == CPM_FD_DIRECTORY_TYPE)
     return CPM_IS_DIRECTORY;
   p = &c->platform;
@@ -388,6 +586,11 @@ static int transfer(cpm_context *c, int fd, void *data, size_t size,
       if (!r)
         *done = size;
     } else {
+      if (o->access & CPM_FD_NONBLOCK) {
+        int ready = 0;
+        r = p->console_ready ? p->console_ready(p->opaque, &ready) : CPM_UNSUPPORTED;
+        if (r || !ready) return r ? r : CPM_AGAIN;
+      }
       r = p->console_read ? p->console_read(p->opaque, data) : CPM_UNSUPPORTED;
       if (!r)
         *done = 1;
@@ -495,6 +698,15 @@ int cpm_fd_stat(cpm_context *c, int fd, cpm_fd_info *info) {
     return CPM_INVALID;
   *info = (cpm_fd_info){0};
   info->type = d->open->type;
+  if (info->type == CPM_FD_PIPE) {
+    pipe_state *p = d->open->file;
+    info->status.mode = 0010000 | 0600;
+    info->status.links = 1;
+    info->status.inode = p->inode;
+    info->status.device.hi = UINT32_MAX;
+    info->status.device.lo = 2;
+    return CPM_OK;
+  }
   if (info->type == CPM_FD_CHARACTER) {
     info->status.mode = 0020000 | 0600;
     info->status.links = 1;
@@ -520,7 +732,7 @@ int cpm_fd_flush(cpm_context *c, int fd) {
   descriptor *d = find(c, fd);
   if (!d)
     return CPM_BAD_DESCRIPTOR;
-  if (d->open->type == CPM_FD_CHARACTER)
+  if (d->open->type == CPM_FD_CHARACTER || d->open->type == CPM_FD_PIPE)
     return CPM_INVALID;
   if (d->open->type == CPM_FD_DIRECTORY_TYPE)
     return CPM_UNSUPPORTED;
